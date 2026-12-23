@@ -1445,8 +1445,6 @@ A: Yes, we use industry-standard security practices. See the [Security](#-securi
 ### Main Contributors
 
 - **Nemchand** - _Project Creator & Lead Developer_ - [GitHub](https://github.com/nem-web)
-- **Suvam Paul** - _Project Maintainer & Mentor_ - [GitHub](https://github.com/Suvam-paul145)
-- **Aditya Dattatreya** - _Project Maintainer & Mentor_ - [GitHub](https://github.com/adi271001)
 
 ### Contributors
 
