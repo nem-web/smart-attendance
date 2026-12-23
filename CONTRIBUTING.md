@@ -21,9 +21,9 @@ Before you begin, make sure you have the following installed:
 ## 🚀 Your First Contribution (Step-by-Step)
 
 1. **Find an Issue**
-   - Look for issues tagged `good first issue` or `beginner friendly`.
-   - Comment _"Hi! I'd like to work on this issue. Please assign it to me."_  
-   ✅ Only comment if the issue is unassigned.
+   - Look for issues tagged `wocs`; start with `level 1` or `good first issue` if you are new.
+   - If the issue is open and unassigned, comment `/assign`.
+   - The issue-claim workflow assigns you only if you are eligible and have no other open issue assigned.
 
 2. **Fork the Repo**
 
@@ -131,7 +131,7 @@ If lint fails → fix it. No shortcuts.
 - Explain what you changed
 - Explain why
 - Add screenshots for UI changes
-- Link the issue (if any)
+- Link the issue (if any) using `Fixes #<issue-number>` or another GitHub closing keyword. The PR workflow copies the linked issue details, labels, and its single assignee when the PR has no assignee.
 
 
 9. **Keep Fork Updated**
