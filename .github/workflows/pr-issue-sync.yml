@@ -1,0 +1,139 @@
+name: Pull request issue sync
+
+on:
+  pull_request_target:
+    types: [opened, edited, reopened]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: pr-issue-sync-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      - name: Sync linked issue details
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const pullNumber = context.issue.number;
+            const startMarker = '<!-- linked-issue-details:start -->';
+            const endMarker = '<!-- linked-issue-details:end -->';
+            const pull = await github.rest.pulls.get({
+              owner,
+              repo,
+              pull_number: pullNumber,
+            });
+            const body = pull.data.body || '';
+            const bodyWithoutManagedSection = body.replace(
+              new RegExp(`${startMarker}[\\s\\S]*?${endMarker}`, 'm'),
+              ''
+            ).trimEnd();
+            const references = new Set();
+            const referencePattern = /\b(?:(?<owner>[\w.-]+)\/(?<repo>[\w.-]+))?#(?<number>\d+)\b/g;
+
+            for (const match of bodyWithoutManagedSection.matchAll(referencePattern)) {
+              const { owner: refOwner, repo: refRepo, number } = match.groups;
+              if (refOwner && (refOwner.toLowerCase() !== owner.toLowerCase() || refRepo.toLowerCase() !== repo.toLowerCase())) {
+                continue;
+              }
+              if (Number(number) !== pullNumber) {
+                references.add(Number(number));
+              }
+            }
+
+            const issueDetails = [];
+            const issueLabels = new Set();
+            const sourceAssignees = new Set();
+            let hasMultipleSourceAssignees = false;
+
+            for (const issueNumber of [...references].slice(0, 10)) {
+              const result = await github.rest.issues.get({
+                owner,
+                repo,
+                issue_number: issueNumber,
+              });
+              const issue = result.data;
+              if (issue.pull_request) {
+                continue;
+              }
+
+              const labels = issue.labels.map(label =>
+                typeof label === 'string' ? label : label.name
+              );
+              labels.forEach(label => issueLabels.add(label));
+
+              if (issue.assignees.length > 1) {
+                hasMultipleSourceAssignees = true;
+              }
+              issue.assignees.forEach(assignee => sourceAssignees.add(assignee.login));
+
+              const description = (issue.body || '_No issue description provided._')
+                .replaceAll(startMarker, '&lt;!-- linked-issue-details:start --&gt;')
+                .replaceAll(endMarker, '&lt;!-- linked-issue-details:end --&gt;')
+                .slice(0, 4000);
+              const assignees = issue.assignees.length
+                ? issue.assignees.map(assignee => `\`${assignee.login}\``).join(', ')
+                : 'Unassigned';
+              const labelList = labels.length
+                ? labels.map(label => `\`${label}\``).join(', ')
+                : 'None';
+
+              issueDetails.push(
+                `### [#${issue.number}: ${issue.title}](${issue.html_url})\n\n` +
+                `**State:** ${issue.state}  \n**Assignee:** ${assignees}  \n**Labels:** ${labelList}\n\n` +
+                `<details><summary>Issue description</summary>\n\n${description}\n\n</details>`
+              );
+            }
+
+            if (references.size > 10) {
+              core.warning('Only the first 10 linked issue references were synchronized.');
+            }
+
+            const managedSection = issueDetails.length
+              ? `${startMarker}\n## Linked issue details\n\n${issueDetails.join('\n\n')}\n${endMarker}`
+              : '';
+            const nextBody = managedSection
+              ? `${bodyWithoutManagedSection}${bodyWithoutManagedSection ? '\n\n' : ''}${managedSection}`
+              : bodyWithoutManagedSection;
+
+            if (nextBody !== body) {
+              await github.rest.issues.update({
+                owner,
+                repo,
+                issue_number: pullNumber,
+                body: nextBody,
+              });
+            }
+
+            if (issueLabels.size > 0) {
+              await github.rest.issues.addLabels({
+                owner,
+                repo,
+                issue_number: pullNumber,
+                labels: [...issueLabels],
+              });
+            }
+
+            const currentPull = await github.rest.issues.get({
+              owner,
+              repo,
+              issue_number: pullNumber,
+            });
+            if (
+              currentPull.data.assignees.length === 0 &&
+              issueDetails.length === 1 &&
+              !hasMultipleSourceAssignees &&
+              sourceAssignees.size === 1
+            ) {
+              await github.rest.issues.addAssignees({
+                owner,
+                repo,
+                issue_number: pullNumber,
+                assignees: [...sourceAssignees],
+              });
+            }
