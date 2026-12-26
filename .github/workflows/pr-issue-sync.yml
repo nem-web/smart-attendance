@@ -34,7 +34,7 @@ jobs:
               ''
             ).trimEnd();
             const references = new Set();
-            const referencePattern = /\b(?:(?<owner>[\w.-]+)\/(?<repo>[\w.-]+))?#(?<number>\d+)\b/g;
+            const referencePattern = /(?<![\w#])(?:(?<owner>[\w.-]+)\/(?<repo>[\w.-]+))?#(?<number>\d+)\b/g;
 
             for (const match of bodyWithoutManagedSection.matchAll(referencePattern)) {
               const { owner: refOwner, repo: refRepo, number } = match.groups;
@@ -52,11 +52,18 @@ jobs:
             let hasMultipleSourceAssignees = false;
 
             for (const issueNumber of [...references].slice(0, 10)) {
-              const result = await github.rest.issues.get({
-                owner,
-                repo,
-                issue_number: issueNumber,
-              });
+              let result;
+              try {
+                result = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: issueNumber,
+                });
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                core.warning(`Referenced issue #${issueNumber} was not found; skipping it.`);
+                continue;
+              }
               const issue = result.data;
               if (issue.pull_request) {
                 continue;
