@@ -38,24 +38,12 @@ export default defineConfig({
           }
         ]
         },
+      // injectManifest: runtime caching lives in src/sw.js, which only caches
+      // explicitly public API responses (see src/swCachePolicy.js). Do not
+      // add a runtimeCaching entry for the API here; authenticated responses
+      // must never be stored in a URL-keyed cache.
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-        runtimeCaching: [
-          {
-            urlPattern: /^https:\/\/smart-attendance-api[^/]*\.onrender\.com\//i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'api-cache',
-              expiration: {
-                maxEntries: 50,
-                maxAgeSeconds: 60 * 60 // 1 hour
-              },
-              cacheableResponse: {
-                statuses: [0, 200]
-              }
-            }
-          }
-        ]
       }
     }),
     visualizer({

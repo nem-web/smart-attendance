@@ -5,18 +5,26 @@ import { NetworkFirst } from 'workbox-strategies'
 import { ExpirationPlugin } from 'workbox-expiration'
 import { CacheableResponsePlugin } from 'workbox-cacheable-response'
 import { openDB } from 'idb'
+import {
+  PUBLIC_API_CACHE_NAME,
+  isCacheablePublicApiRequest,
+  purgeLegacyApiCaches,
+} from './swCachePolicy'
 
 cleanupOutdatedCaches()
 
 precacheAndRoute(self.__WB_MANIFEST)
 
-// Match all GET API requests to the external API
 // Try to use the API URL from environment variables if available, otherwise fallback
 const apiUrl = import.meta.env.VITE_API_URL || 'https://smart-attendance-api-i87a.onrender.com';
 
-// API Caching Handler for general reads
-const apiCacheHandler = new NetworkFirst({
-  cacheName: 'api-cache',
+// Only explicitly public, non-personal API responses are cached. Authenticated
+// or credentialed requests bypass the cache entirely, because Workbox keys
+// entries by URL and cannot partition them by account: a cached profile or
+// analytics response would otherwise be readable after an account change on
+// the same browser. See swCachePolicy.js.
+const publicApiCacheHandler = new NetworkFirst({
+  cacheName: PUBLIC_API_CACHE_NAME,
   plugins: [
     new ExpirationPlugin({
       maxEntries: 50,
@@ -28,13 +36,18 @@ const apiCacheHandler = new NetworkFirst({
   ]
 })
 
-
-// Match all GET API requests to the external API
 registerRoute(
-  ({url}) => url.href.startsWith(apiUrl),
-  apiCacheHandler,
+  ({ url, request }) => isCacheablePublicApiRequest({ url, request, apiUrl }),
+  publicApiCacheHandler,
   'GET'
 )
+
+// The previous service worker cached authenticated API responses in
+// 'api-cache'. Delete that store on activation so no earlier account's data
+// survives the upgrade.
+self.addEventListener('activate', (event) => {
+  event.waitUntil(purgeLegacyApiCaches())
+})
 
 // Background Sync Logic
 self.addEventListener('sync', (event) => {
