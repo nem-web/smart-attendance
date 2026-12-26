@@ -59,19 +59,37 @@ docker-compose down
 Services will be available at:
 - Backend API: http://localhost:8000
 - ML Service: http://localhost:8001
-- MongoDB: localhost:27017
+- MongoDB: localhost:27017 (single-node replica set `rs0`)
+
+> Schedule replacement uses multi-document transactions, so MongoDB must run as a replica set. Compose starts and initializes `rs0` automatically.
 
 ### Manual Setup
 
-**1. Start MongoDB**
-```bash
-# Using Docker
-docker run -d -p 27017:27017 --name mongodb mongo:latest
+**1. Start MongoDB (Replica Set Required)**
 
-# Or install locally
-# macOS: brew install mongodb-community
-# Ubuntu: sudo apt-get install mongodb
+Schedule replacement uses multi-document transactions, so standalone MongoDB is not supported.
+
+Using Docker Compose (recommended; starts and initializes a single-node `rs0` replica set):
+
+```bash
+# From the repository root
+[ -f .env ] || cp env.example .env
+docker compose up -d mongo
 ```
+
+Or run a single-node replica-set container manually:
+
+```bash
+docker run -d -p 27017:27017 --name mongodb mongo:7.0 --replSet rs0 --bind_ip_all
+docker exec mongodb mongosh --quiet --eval \
+  'rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]})'
+docker exec mongodb mongosh --quiet --eval \
+  'quit(db.hello().isWritablePrimary ? 0 : 1)'
+```
+
+For a native MongoDB Community 5.0+ installation, set `replication.replSetName: rs0` in `mongod.conf`, restart `mongod`, and run the same `rs.initiate()` command. Wait until `db.hello().isWritablePrimary` is `true` before starting the backend API.
+
+See the root [README.md](../README.md#step-5-start-mongodb-replica-set-required) for full replica-set setup details.
 
 **2. Start ML Service**
 ```bash
@@ -101,8 +119,8 @@ python -m app.main
 Create `backend-api/.env`:
 
 ```env
-# Database
-MONGO_URI=mongodb://localhost:27017/smart_attendance
+# Database (host-side replica-set connection)
+MONGO_URI=mongodb://localhost:27017/smart_attendance?replicaSet=rs0&directConnection=true
 
 # JWT
 JWT_SECRET=your-secret-key

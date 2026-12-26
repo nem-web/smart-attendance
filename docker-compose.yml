@@ -4,6 +4,7 @@ services:
     image: mongo:7.0
     container_name: smart-attendance-mongodb
     restart: unless-stopped
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
     ports:
       - "27017:27017"
     volumes:
@@ -14,7 +15,18 @@ services:
     networks:
       - backend
     healthcheck:
-      test: mongosh --eval 'db.runCommand("ping")'
+      test: >
+        mongosh --quiet --eval '
+          try {
+            const status = rs.status();
+            if (status.ok === 1 && db.hello().isWritablePrimary) { quit(0); }
+          } catch (e) {
+            try {
+              rs.initiate({_id: "rs0", members: [{_id: 0, host: "mongo:27017"}]});
+            } catch (e2) {}
+          }
+          quit(1);
+        '
       interval: 10s
       timeout: 5s
       retries: 5

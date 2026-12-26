@@ -43,26 +43,37 @@ Complete guide for deploying the separated Backend API and ML Service.
 ### Prerequisites
 
 - Python 3.10+
-- MongoDB 5.0+
+- MongoDB 5.0+ configured as a replica set
 - Docker & Docker Compose (optional)
 
-### Step 1: Setup MongoDB
+### Step 1: Setup MongoDB (Replica Set Required)
+
+Schedule replacement uses multi-document transactions, so standalone MongoDB is not supported.
 
 **Option A: Local MongoDB**
+
+Using Docker Compose (recommended; starts and initializes a single-node `rs0` replica set):
 ```bash
-# macOS
-brew install mongodb-community
-brew services start mongodb-community
-
-# Ubuntu
-sudo apt-get install mongodb
-sudo systemctl start mongodb
-
-# Windows
-# Download from mongodb.com and install
+# From the repository root
+[ -f .env ] || cp env.example .env
+docker compose up -d mongo
 ```
 
+For a native installation, install MongoDB Community 5.0+ from [mongodb.com](https://www.mongodb.com/docs/manual/installation/), enable replication in `mongod.conf`:
+```yaml
+replication:
+  replSetName: rs0
+```
+
+Restart `mongod` (for example, `sudo systemctl restart mongod` on Ubuntu/Debian or `brew services restart mongodb-community` on macOS), then initialize the replica set once:
+```bash
+mongosh --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]})'
+```
+
+Wait until `db.hello().isWritablePrimary` returns `true` before starting the backend API.
+
 **Option B: MongoDB Atlas (Cloud)**
+Atlas clusters are replica sets and support multi-document transactions.
 1. Create account at mongodb.com/atlas
 2. Create cluster
 3. Get connection string
@@ -166,7 +177,7 @@ cp .env.example .env
 2. **Update docker-compose.yml** if needed:
 ```yaml
 environment:
-  - MONGO_URI=mongodb://mongodb:27017/smart_attendance
+  - MONGO_URI=mongodb://mongo:27017/smart_attendance?replicaSet=rs0
   - ML_SERVICE_URL=http://ml-service:8001
 ```
 
