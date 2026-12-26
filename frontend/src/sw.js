@@ -7,7 +7,7 @@ import { CacheableResponsePlugin } from 'workbox-cacheable-response'
 import { openDB } from 'idb'
 import {
   PUBLIC_API_CACHE_NAME,
-  isCacheablePublicApiRequest,
+  createPublicApiRouteMatcher,
   purgeLegacyApiCaches,
 } from './swCachePolicy'
 
@@ -37,16 +37,21 @@ const publicApiCacheHandler = new NetworkFirst({
 })
 
 registerRoute(
-  ({ url, request }) => isCacheablePublicApiRequest({ url, request, apiUrl }),
+  createPublicApiRouteMatcher(apiUrl),
   publicApiCacheHandler,
   'GET'
 )
 
 // The previous service worker cached authenticated API responses in
-// 'api-cache'. Delete that store on activation so no earlier account's data
-// survives the upgrade.
+// 'api-cache'. Activate immediately instead of waiting for every controlled
+// tab to close, purge that store, then claim clients, so the old worker
+// cannot keep serving a previous account's responses during the upgrade.
+self.addEventListener('install', () => {
+  self.skipWaiting()
+})
+
 self.addEventListener('activate', (event) => {
-  event.waitUntil(purgeLegacyApiCaches())
+  event.waitUntil(purgeLegacyApiCaches().then(() => self.clients.claim()))
 })
 
 // Background Sync Logic

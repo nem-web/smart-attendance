@@ -53,6 +53,13 @@ export function isCacheablePublicApiRequest({ url, request, apiUrl }) {
   )
 }
 
+// The exact matcher registered with Workbox in sw.js, exported so tests
+// exercise the registered route predicate, not only the policy helper.
+export function createPublicApiRouteMatcher(apiUrl) {
+  return ({ url, request }) =>
+    isCacheablePublicApiRequest({ url, request, apiUrl })
+}
+
 export async function purgeLegacyApiCaches(cacheStorage = globalThis.caches) {
   if (!cacheStorage) return []
   const deleted = []

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  createPublicApiRouteMatcher,
   isCacheablePublicApiRequest,
   purgeLegacyApiCaches,
 } from '../swCachePolicy'
@@ -87,6 +88,27 @@ describe('isCacheablePublicApiRequest', () => {
       'B profile',
     )
     expect(cache.size).toBe(0)
+  })
+})
+
+describe('createPublicApiRouteMatcher (registered Workbox matcher)', () => {
+  const matcher = createPublicApiRouteMatcher(API_URL)
+
+  it('accepts an anonymous public GET through the route matcher', () => {
+    const { url, request } = requestFor('/health')
+    expect(matcher({ url, request })).toBe(true)
+  })
+
+  it('rejects authenticated and personal GETs through the route matcher', () => {
+    for (const candidate of [
+      requestFor('/health', { token: 'user-a' }),
+      requestFor('/api/students/me/profile', { token: 'user-a' }),
+      requestFor('/api/students/me/profile'),
+    ]) {
+      expect(matcher({ url: candidate.url, request: candidate.request })).toBe(
+        false,
+      )
+    }
   })
 })
 
