@@ -2,7 +2,15 @@ from typing import List, Dict
 from app.db.mongo import db
 from uuid import uuid4
 import pymongo
-
+CANONICAL_DAYS = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
 COLLECTION_NAME = "schedules"
 
 
@@ -78,15 +86,7 @@ async def get_teacher_schedule_blob(teacher_id: str) -> dict:
     subject_docs = await cursor.to_list(length=None)
 
     # 2. Flatten into the old "Period" list format, grouped by day
-    days_map: Dict[str, List[dict]] = {
-        "Monday": [],
-        "Tuesday": [],
-        "Wednesday": [],
-        "Thursday": [],
-        "Friday": [],
-        "Saturday": [],
-        "Sunday": [],
-    }
+    days_map: Dict[str, List[dict]] = {day: [] for day in CANONICAL_DAYS}
 
     for doc in subject_docs:
         subject_id = doc.get("subject_id")
