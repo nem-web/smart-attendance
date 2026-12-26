@@ -6,7 +6,15 @@
 
 **Python version**: Python 3.11+ is required for local development. The CI also tests Python 3.10, 3.11, and 3.12.
 
-Prerequisites: MongoDB running on `localhost:27017` (or set `MONGO_URI`). Scheduling writes use multi-document transactions, so MongoDB must run as a replica set. `docker compose up -d mongo` starts a single-node replica set; for a standalone `mongod`, start it with `--replSet rs0` and run `rs.initiate()` once. Integration tests will be skipped automatically if MongoDB is unavailable.
+Prerequisites: MongoDB running on `localhost:27017` as a replica set (or set `MONGO_URI` to a replica-set connection string). Scheduling writes use multi-document transactions, so standalone MongoDB is not supported. `docker compose up -d mongo` starts and initializes a single-node replica set (`rs0`); for a native `mongod`, start it with `--replSet rs0` and run `rs.initiate()` once. Integration tests are skipped automatically when MongoDB is unavailable.
+
+When connecting to the Compose MongoDB from the host, use the replica-set URI with `directConnection=true`:
+
+```bash
+MONGO_URI='mongodb://localhost:27017/?replicaSet=rs0&directConnection=true'
+```
+
+The container-side URI remains `mongodb://mongo:27017/smart-attendance?replicaSet=rs0` in `env.example`.
 
 1. Navigate to `server/backend-api`:
    ```bash

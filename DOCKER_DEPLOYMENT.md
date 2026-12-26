@@ -12,7 +12,7 @@ This guide explains how to deploy the Smart Attendance System using Docker Compo
 
 The project services are defined in `docker-compose.yml`:
 
-- **mongodb**: MongoDB database service (Port 27017)
+- **mongo**: MongoDB database service (Port 27017, started as a single-node `rs0` replica set for multi-document transactions)
 - **backend-api**: FastAPI backend service (Port 8000)
 - **ml-service**: Machine Learning service for face recognition (Port 8001)
 - **frontend**: React frontend application (Port 5173 for Dev, 80 for Prod)
@@ -53,7 +53,9 @@ This will run:
 - Frontend at http://localhost:5173
 - Backend API at http://localhost:8000
 - ML Service at http://localhost:8001
-- MongoDB at localhost:27017
+- MongoDB at localhost:27017 (single-node `rs0` replica set)
+
+When connecting from the host, use `MONGO_URI=mongodb://localhost:27017/?replicaSet=rs0&directConnection=true`. Keep the container-side URI in `env.example` as `mongodb://mongo:27017/smart-attendance?replicaSet=rs0`.
 
 ## Production Deployment
 
@@ -92,7 +94,7 @@ If the backend fails to connect to MongoDB, check the logs:
 ```bash
 docker-compose logs backend-api
 ```
-Ensure the `mongodb` service is healthy.
+Ensure the `mongo` service is healthy.
 
 ### Hot Reload Not Working
 If changes in code are not reflecting:

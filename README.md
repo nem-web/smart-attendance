@@ -145,7 +145,7 @@ Before you begin, ensure you have the following installed on your system:
 - **npm** (v8.0 or higher) - Comes with Node.js
 - **Python** (v3.10 or higher) - [Download](https://www.python.org/)
 - **pip** (Latest version) - Comes with Python
-- **MongoDB** (v5.0 or higher) - [Download](https://www.mongodb.com/try/download/community)
+- **MongoDB** (v5.0 or higher, configured as a replica set) - [Download](https://www.mongodb.com/try/download/community)
 - **Git** - [Download](https://git-scm.com/)
 - **Modern web browser** with webcam support (Chrome, Firefox, Edge, Safari)
 
@@ -206,20 +206,48 @@ cp .env.example .env
 
 Edit `.env` file with your configuration (see [Environment Variables](#environment-variables) section).
 
-#### Step 5: Start MongoDB
+#### Step 5: Start MongoDB (Replica Set Required)
 
-Ensure MongoDB is running on your system:
+Schedule replacement uses multi-document transactions, so MongoDB must run in replica-set mode. Standalone MongoDB will reject schedule saves.
+
+**With Docker Compose (recommended):**
+
+From the repository root, create the Compose environment file if needed, then start MongoDB:
 
 ```bash
-# On Ubuntu/Debian
-sudo systemctl start mongod
-
-# On macOS (with Homebrew)
-brew services start mongodb-community
-
-# Or run manually
-mongod --dbpath /path/to/your/data/directory
+[ -f .env ] || cp env.example .env
+docker compose up -d mongo
 ```
+
+Compose starts and initializes a single-node replica set named `rs0`. When connecting from the host, use:
+
+```env
+MONGO_URI=mongodb://localhost:27017/?replicaSet=rs0&directConnection=true
+```
+
+**With a native installation:**
+
+Install MongoDB Community 5.0+ (see [Prerequisites](#-prerequisites)), then enable replication in `mongod.conf`:
+
+```yaml
+replication:
+  replSetName: rs0
+```
+
+Restart MongoDB (for example, `sudo systemctl restart mongod` on Ubuntu/Debian or `brew services restart mongodb-community` on macOS), then initialize the replica set once:
+
+```bash
+mongosh --eval 'rs.initiate({_id: "rs0", members: [{_id: 0, host: "localhost:27017"}]})'
+```
+
+Alternatively, run `mongod` manually with `--replSet rs0` and execute the same `rs.initiate()` command:
+
+```bash
+mkdir -p /path/to/mongodb-data
+mongod --dbpath /path/to/mongodb-data --replSet rs0 --bind_ip 127.0.0.1 --port 27017
+```
+
+Wait until `db.hello().isWritablePrimary` is `true` before starting the backend API.
 
 #### Step 6: Run the Backend API Server
 
@@ -355,8 +383,8 @@ npm run preview
 Create a `.env` file in the `server/backend-api` directory with the following variables:
 
 ```env
-# MongoDB Configuration
-MONGO_URI=mongodb://localhost:27017
+# MongoDB Configuration (local host-side replica-set connection)
+MONGO_URI=mongodb://localhost:27017/?replicaSet=rs0&directConnection=true
 MONGO_DB=smart_attendance
 
 # JWT Configuration
@@ -429,7 +457,7 @@ We maintain a comprehensive testing suite covering Backend, ML Service, and Fron
 
 ### Backend Tests (Pytest)
 
-Ensure MongoDB is running locally or set `MONGO_URI`.
+Ensure MongoDB is running as a replica set (see [Start MongoDB](#step-5-start-mongodb-replica-set-required)) or set `MONGO_URI` to a replica-set connection string. See [TESTING.md](TESTING.md) for the host-side Compose URI.
 
 ```bash
 cd server/backend-api
