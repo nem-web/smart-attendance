@@ -27,6 +27,8 @@ def client():
         {"subject_id": "sub1", "day": "Monday", "start_time": "25:00", "end_time": "10:00"},
         {"subject_id": "sub1", "day": "Monday", "start_time": "09:00", "end_time": "10:60"},
         {"subject_id": "sub1", "day": "Monday", "start_time": "10:00", "end_time": "09:00"},
+        {"subject_id": "sub1", "day": "Monday", "start_time": "09:0\u0660", "end_time": "10:00"},
+        {"subject_id": "sub1", "day": "Monday", "start_time": "09:00\n", "end_time": "10:00"},
         {"subject_id": "sub1", "day": "Monday", "start_time": "10:00", "end_time": "10:00"},
     ],
 )

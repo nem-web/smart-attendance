@@ -9,14 +9,13 @@ import re
 from pydantic import BaseModel, field_validator, model_validator
 from app.services.schedule_service import CANONICAL_DAYS
 
-
 from app.api.deps import get_current_teacher
 from app.services import schedule_service
 from app.db.mongo import db
 from app.db.subjects_repo import get_subjects_by_ids
 
 router = APIRouter(prefix="/schedule", tags=["schedule"])
-TIME_PATTERN = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
+TIME_PATTERN = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$", re.ASCII)
 
 # Response Models
 class ClassPeriod(BaseModel):
@@ -54,7 +53,7 @@ class AddSlotRequest(BaseModel):
     @field_validator("start_time", "end_time")
     @classmethod
     def validate_time_format(cls, value: str) -> str:
-        if not TIME_PATTERN.match(value):
+        if not TIME_PATTERN.fullmatch(value):
             raise ValueError(f"Invalid time '{value}'. Must be in 24-hour HH:MM format.")
         return value
 
