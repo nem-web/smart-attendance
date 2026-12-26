@@ -6,7 +6,7 @@
 
 **Python version**: Python 3.11+ is required for local development. The CI also tests Python 3.10, 3.11, and 3.12.
 
-Prerequisites: MongoDB running on `localhost:27017` (or set `MONGO_URI`). Integration tests will be skipped automatically if MongoDB is unavailable.
+Prerequisites: MongoDB running on `localhost:27017` (or set `MONGO_URI`). Scheduling writes use multi-document transactions, so MongoDB must run as a replica set. `docker compose up -d mongo` starts a single-node replica set; for a standalone `mongod`, start it with `--replSet rs0` and run `rs.initiate()` once. Integration tests will be skipped automatically if MongoDB is unavailable.
 
 1. Navigate to `server/backend-api`:
    ```bash
