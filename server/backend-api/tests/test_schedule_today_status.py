@@ -128,6 +128,12 @@ def test_a_subject_id_that_is_not_an_object_id_is_pending(get_today):
     assert get_today(entry("legacy-id")) == ["pending"]
 
 
+def test_a_subject_id_stored_in_upper_case_still_matches(get_today, attendance):
+    subject_id = "abcdef0123456789abcdef01"
+    mark(attendance, subject_id, SCHOOL_DATE)
+    assert get_today(entry(subject_id.upper())) == ["completed"]
+
+
 def test_no_classes_today(get_today, attendance):
     assert get_today() == []
     assert attendance.find_calls == 0
