@@ -100,9 +100,9 @@ async def _get_attendance_totals(db, subject_ids, start_date: date, end_date: da
 
 def _attendance_trend(current: dict, previous: dict) -> dict:
     previous_total = previous.get("total") or 0
-    if previous_total <= 0:
-        return {"trend": "neutral", "increase": False, "trendChange": 0}
     current_total = current.get("total") or 0
+    if previous_total <= 0 or current_total <= 0:
+        return {"trend": "neutral", "increase": False, "trendChange": 0}
     current_rate = (current.get("present") or 0) / current_total * 100 if current_total > 0 else 0
     previous_rate = (previous.get("present") or 0) / previous_total * 100
     trend_change = round(current_rate - previous_rate, 2)

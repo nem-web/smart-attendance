@@ -60,6 +60,8 @@ describe('Dashboard Component', () => {
             expect(percentageElements.length).toBeGreaterThan(0);
     });
 
+    });
+
     it.each([
         ['up', 5, true, 'dashboard.stats.increase'],
         ['down', -5, false, 'dashboard.stats.decrease'],

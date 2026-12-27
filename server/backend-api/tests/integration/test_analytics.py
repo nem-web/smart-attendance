@@ -6,7 +6,6 @@ import pytest
 from httpx import AsyncClient
 from bson import ObjectId
 from datetime import date, datetime, timedelta
-from types import SimpleNamespace
 
 from app.api.routes import analytics
 
@@ -831,8 +830,7 @@ def _mock_dashboard_stats(monkeypatch, totals_by_range, today):
 
 async def _call_dashboard_stats():
     return await analytics.get_dashboard_stats(
-        current_user={"id": str(ObjectId()), "role": "teacher"},
-        db=SimpleNamespace(),
+        {"id": str(ObjectId()), "role": "teacher"},
     )
 
 
