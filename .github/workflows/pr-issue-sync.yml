@@ -21,6 +21,20 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const pullNumber = context.issue.number;
+            // Assign the PR to the person who raised it
+            const author = context.payload.pull_request.user;
+            if (context.payload.action === 'opened' && author.type !== 'Bot') {
+              const { data: assigned } = await github.rest.issues.addAssignees({
+                owner,
+                repo,
+                issue_number: pullNumber,
+                assignees: [author.login],
+              });
+              if (!assigned.assignees.some(a => a.login === author.login)) {
+                core.warning(`GitHub did not allow assigning ${author.login}.`);
+              }
+            }
+
             const startMarker = '<!-- linked-issue-details:start -->';
             const endMarker = '<!-- linked-issue-details:end -->';
             const pull = await github.rest.pulls.get({
@@ -36,7 +50,7 @@ jobs:
             const references = new Set();
             const referencePattern = /(?<![\w#])(?:(?<owner>[\w.-]+)\/(?<repo>[\w.-]+))?#(?<number>\d+)\b/g;
 
-            for (const match of bodyWithoutManagedSection.matchAll(referencePattern)) {
+            for (const match of bodyWithoutManagedSection.replace(/<!--[\s\S]*?-->/g, '').matchAll(referencePattern)) {
               const { owner: refOwner, repo: refRepo, number } = match.groups;
               if (refOwner && (refOwner.toLowerCase() !== owner.toLowerCase() || refRepo.toLowerCase() !== repo.toLowerCase())) {
                 continue;
@@ -48,9 +62,6 @@ jobs:
 
             const issueDetails = [];
             const issueLabels = new Set();
-            const sourceAssignees = new Set();
-            let hasMultipleSourceAssignees = false;
-
             for (const issueNumber of [...references].slice(0, 10)) {
               let result;
               try {
@@ -73,11 +84,6 @@ jobs:
                 typeof label === 'string' ? label : label.name
               );
               labels.forEach(label => issueLabels.add(label));
-
-              if (issue.assignees.length > 1) {
-                hasMultipleSourceAssignees = true;
-              }
-              issue.assignees.forEach(assignee => sourceAssignees.add(assignee.login));
 
               const description = (issue.body || '_No issue description provided._')
                 .replaceAll(startMarker, '&lt;!-- linked-issue-details:start --&gt;')
@@ -123,24 +129,5 @@ jobs:
                 repo,
                 issue_number: pullNumber,
                 labels: [...issueLabels],
-              });
-            }
-
-            const currentPull = await github.rest.issues.get({
-              owner,
-              repo,
-              issue_number: pullNumber,
-            });
-            if (
-              currentPull.data.assignees.length === 0 &&
-              issueDetails.length === 1 &&
-              !hasMultipleSourceAssignees &&
-              sourceAssignees.size === 1
-            ) {
-              await github.rest.issues.addAssignees({
-                owner,
-                repo,
-                issue_number: pullNumber,
-                assignees: [...sourceAssignees],
               });
             }
