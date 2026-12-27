@@ -2,6 +2,9 @@ import sys
 import os
 from unittest.mock import Mock
 
+# Explicit test-only credential for application initialization.
+os.environ["ML_API_KEY"] = "test-only-ml-api-key-not-for-production"
+
 # Add the parent directory to sys.path so tests can find 'app'
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
