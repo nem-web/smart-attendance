@@ -1,3 +1,4 @@
+from collections.abc import Iterable
 from datetime import datetime, timezone
 
 from bson import ObjectId
@@ -64,3 +65,19 @@ async def save_daily_summary(
     }
 
     await db[COLLECTION].update_one(filter_q, update_doc, upsert=True)
+
+
+async def get_marked_subject_ids(
+    subject_ids: Iterable[str], record_date: str
+) -> set[str]:
+    """Return the subjects that already have a daily summary for ``record_date``."""
+    oids = [ObjectId(sid) for sid in set(subject_ids) if ObjectId.is_valid(sid)]
+    if not oids:
+        return set()
+
+    cursor = db[COLLECTION].find(
+        {"subjectId": {"$in": oids}, f"daily.{record_date}": {"$exists": True}},
+        {"subjectId": 1},
+    )
+    docs = await cursor.to_list(length=None)
+    return {str(doc["subjectId"]) for doc in docs}

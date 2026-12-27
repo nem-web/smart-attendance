@@ -10,7 +10,7 @@ from pydantic import BaseModel, field_validator, model_validator
 from app.services.schedule_service import CANONICAL_DAYS
 
 from app.api.deps import get_current_teacher
-from app.services import schedule_service
+from app.services import attendance_daily, schedule_service
 from app.db.mongo import db
 from app.db.subjects_repo import get_subjects_by_ids
 
@@ -62,6 +62,14 @@ class AddSlotRequest(BaseModel):
         if self.end_time <= self.start_time:
             raise ValueError("end_time must be after start_time.")
         return self
+
+
+def _attendance_status(entry: dict, marked_subject_ids: set[str]) -> Optional[str]:
+    """Return "completed" or "pending", or None if the class takes no attendance."""
+    subject_id = entry.get("subject_id")
+    if not subject_id or not entry.get("tracked", True):
+        return None
+    return "completed" if str(subject_id) in marked_subject_ids else "pending"
 
 
 @router.post("", status_code=status.HTTP_201_CREATED)
@@ -202,6 +210,12 @@ async def get_today_schedule(current: dict = Depends(get_current_teacher)):
     # Use the service to fetch schedule entries
     entries = await schedule_service.get_today_schedule_entries(teacher_id, current_day)
 
+    # Attendance is stored once per subject and date, so one query covers all classes
+    marked_subject_ids = await attendance_daily.get_marked_subject_ids(
+        [str(entry["subject_id"]) for entry in entries if entry.get("subject_id")],
+        now_in_school_tz.date().isoformat(),
+    )
+
     today_classes = []
     for entry in entries:
         # Validate time format (HH:MM) - though service handles storage,
@@ -219,7 +233,7 @@ async def get_today_schedule(current: dict = Depends(get_current_teacher)):
             start_time=start_time,
             end_time=end_time,
             slot=entry.get("slot", 0),
-            attendance_status=None,  # TODO: integrate with attendance check
+            attendance_status=_attendance_status(entry, marked_subject_ids),
         )
         today_classes.append(class_period)
 
