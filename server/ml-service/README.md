@@ -417,6 +417,62 @@ Logs are output to stdout in JSON format:
 - If persistent, manually download model and rebuild image
 - See [MODEL_README.md](MODEL_README.md) for manual download
 
+## Readiness, Warm-Up, and Latency Targets
+
+### Readiness Contract (`GET /health/ready`)
+
+The ML service exposes a minimal, unauthenticated readiness endpoint for the frontend (`useMlReadiness`) and deployment checks:
+
+- **HTTP `200`** when model initialization and synthetic warm-up have succeeded:
+  ```json
+  { "status": "ready", "ready": true, "phase": "ready", "timestamp": "..." }
+  ```
+- **HTTP `503`** while initializing, warming up, or after a startup failure:
+  ```json
+  { "status": "not_ready", "ready": false, "phase": "starting | warming_up | failed", "timestamp": "..." }
+  ```
+- No file paths, model filenames, secrets, stack traces, or exception messages are returned publicly. Startup failures emit structured internal logs (`ml_warmup_started`, `ml_warmup_succeeded`, `ml_warmup_failed` with `error_type` only).
+- Protected ML endpoints (`/`, `/api/ml/*`) continue enforcing `X-API-Key`.
+
+### Startup Warm-Up & Resource Controls
+
+- On startup (`lifespan`), a background task loads the singleton MediaPipe BlazeFace detector (guarded by a `threading.Lock` so concurrent requests never allocate duplicate models on Render's starter plan) and runs one synthetic `160x160` zeroed RGB inference (no user data).
+- Warm-up time is bounded by `ML_WARMUP_TIMEOUT_SECONDS` (default: `30`). On timeout or error, readiness transitions to `failed` (`503`) rather than claiming false readiness.
+- On the frontend, `MarkAttendance` and `Dashboard` poll `/health/ready` with bounded exponential backoff (`2s` initial, `1.5x` factor, `30s` max, `8` retries, `5s` request timeout) and display `connecting`, `warming-up`, `retrying`, `unavailable` (with manual Retry), and `ready` states.
+
+### Agreed Latency Targets
+
+| Metric | Target | Notes |
+| --- | --- | --- |
+| Warm `GET /health/ready` | `< 100 ms` (p95) | Non-blocking JSON snapshot |
+| Model load + synthetic warm-up (warm container) | `< 10 s` | Bounded by `ML_WARMUP_TIMEOUT_SECONDS` |
+| First `/api/ml/detect-faces` after ready | `< 500 ms` | Graph/buffers already allocated during warm-up |
+| Full cold container wake-up (Render starter) | Host-dependent | Surface `warming-up` / `retrying` in UI instead of false ready |
+
+### Staging Cold/Warm Smoke Test (No Production Data)
+
+1. Start the service (or wake staging) and poll readiness:
+   ```bash
+   curl -i -w "\ntime_total=%{time_total}s\n" "${ML_SERVICE_URL}/health/ready"
+   ```
+   Verify `503` while `phase` is `starting`/`warming_up`, then `200` with `"ready": true`.
+2. Measure warm readiness latency:
+   ```bash
+   for i in 1 2 3; do
+     curl -s -o /dev/null -w "ready_${i}=%{time_total}s code=%{http_code}\n" "${ML_SERVICE_URL}/health/ready"
+   done
+   ```
+3. Send one synthetic blank image (requires `X-API-Key`; no student images):
+   ```bash
+   SYNTH_B64=$(python3 -c 'import base64,io; from PIL import Image; b=io.BytesIO(); Image.new("RGB",(160,160),(128,128,128)).save(b,"JPEG"); print(base64.b64encode(b.getvalue()).decode())')
+   curl -s -w "\ndetect_first=%{time_total}s code=%{http_code}\n" \
+     -H "Content-Type: application/json" \
+     -H "X-API-Key: ${ML_API_KEY}" \
+     -d "{\"image_base64\":\"${SYNTH_B64}\"}" \
+     "${ML_SERVICE_URL}/api/ml/detect-faces"
+   ```
+4. Repeat step 3 once more to compare first-after-ready vs steady-state latency and verify the server logs contain `ml_warmup_succeeded` with `load_ms`, `warmup_ms`, and `total_ms`.
+
 ## API Documentation
 
 Interactive API docs available at:

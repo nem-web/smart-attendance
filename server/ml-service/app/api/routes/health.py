@@ -1,7 +1,10 @@
 from fastapi import APIRouter
+from fastapi.responses import JSONResponse
 from datetime import datetime, timezone
 import psutil
 import shutil
+
+from app.core.readiness import readiness_state
 
 router = APIRouter()
 
@@ -33,6 +36,13 @@ def get_cpu_usage():
 @router.get("/health")
 async def health_check():
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+@router.api_route("/health/ready", methods=["GET", "HEAD"])
+async def readiness_check():
+    payload = readiness_state.public_snapshot()
+    status_code = 200 if payload["ready"] else 503
+    return JSONResponse(status_code=status_code, content=payload)
 
 
 @router.get("/health/detailed")

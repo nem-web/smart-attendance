@@ -259,7 +259,10 @@
     "camera_checked": "Camera and permissions checked",
     "status": {
       "ready": "Face recognition is ready",
-      "waking_up": "Waking up ML service...",
+      "waking_up": "Warming up ML model...",
+      "retrying": "Retrying ML service ({{attempt}}/{{max}})...",
+      "unavailable": "Face recognition unavailable",
+      "retry": "Retry",
       "checking": "Checking system status..."
     },
     "stats": {
@@ -317,7 +320,11 @@
     "camera_feed": "Camera feed",
     "status": {
       "live": "Live • Active",
-      "waking_up": "Waking up...",
+      "waking_up": "Warming up model...",
+      "retrying": "Retrying ({{attempt}}/{{max}})...",
+      "unavailable": "Unavailable",
+      "retry": "Retry",
+      "processing": "Processing",
       "connecting": "Connecting...",
       "offline": "Offline Mode"
     },
