@@ -264,6 +264,8 @@
       "attendance_rate_week": "इस सप्ताह की उपस्थिति दर",
       "increase": "रुझान ऊपर",
       "decrease": "रुझान नीचे",
+      "no_change": "कोई बदलाव नहीं",
+      "percentage_points": "प्रतिशत अंक",
       "absent": "अनुपस्थित",
       "all_classes": "सभी कक्षाओं में",
       "late_arrivals": "देर से आगमन",
@@ -350,7 +352,8 @@
     "trend": {
       "no_change": "कोई बदलाव नहीं",
       "vs_last_month": "पिछले महीने की तुलना में",
-      "stable": "स्थिर"
+      "stable": "स्थिर",
+      "percentage_points": "प्रतिशत अंक"
     }
   },
   "manage_schedule": {

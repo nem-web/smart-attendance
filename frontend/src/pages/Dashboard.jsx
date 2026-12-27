@@ -267,6 +267,34 @@ export default function Dashboard() {
     }
   };
 
+  const trendChange = Number.isFinite(dashboardStats?.trendChange)
+    ? dashboardStats.trendChange
+    : null;
+  const trendDirection =
+    trendChange !== null
+      ? trendChange > 0
+        ? 'up'
+        : trendChange < 0
+          ? 'down'
+          : 'neutral'
+      : ['up', 'down', 'neutral'].includes(dashboardStats?.trend)
+        ? dashboardStats.trend
+        : dashboardStats?.increase
+          ? 'up'
+          : dashboardStats?.increase === false
+            ? 'down'
+            : 'neutral';
+  const trendLabel =
+    trendDirection === 'up'
+      ? t('dashboard.stats.increase')
+      : trendDirection === 'down'
+        ? t('dashboard.stats.decrease')
+        : t('dashboard.stats.no_change');
+  const trendChangeLabel =
+    trendChange !== null
+      ? `${Math.abs(trendChange)} ${t('dashboard.stats.percentage_points')}`
+      : null;
+
   const getStatusBadge = () => {
     switch (mlStatus) {
       case "ready":
@@ -393,9 +421,9 @@ export default function Dashboard() {
                   ) : (
                     <>
                       <h3 className="text-3xl font-bold">{dashboardStats?.attendanceRate ?? 0}%</h3>
-                      {dashboardStats?.increase !== undefined && (
+                      {dashboardStats && (
                         <span className="text-xs bg-[var(--text-on-primary)]/15 px-2 py-1 rounded text-[var(--text-on-primary)]/90">
-                          {dashboardStats.increase ? t('dashboard.stats.increase') : t('dashboard.stats.decrease')}
+                          {trendLabel}{trendChangeLabel ? ` (${trendChangeLabel})` : ''}
                         </span>
                       )}
                     </>

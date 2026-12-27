@@ -267,6 +267,8 @@
       "attendance_rate_week": "This weeks attendance rate",
       "increase": "Trending up",
       "decrease": "Trending down",
+      "no_change": "No change",
+      "percentage_points": "percentage points",
       "absent": "Absent",
       "all_classes": "Across all classes",
       "late_arrivals": "Late arrivals",
@@ -380,7 +382,8 @@
     "trend": {
       "no_change": "No change",
       "vs_last_month": "vs last month",
-      "stable": "Stable"
+      "stable": "Stable",
+      "percentage_points": "percentage points"
     },
     "no_students_found": "No students found",
     "no_match": "No students match \"{{query}}\"",
