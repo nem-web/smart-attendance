@@ -86,7 +86,7 @@ Frontend → Backend API → ML Service
 ### Prerequisites
 
 - Python 3.10+
-- MongoDB (running locally or remotely)
+- MongoDB 5.0+ configured as a replica set (schedule transactions require replica-set mode; see [README](../../README.md#step-5-start-mongodb-replica-set-required))
 - ML Service (running on port 8001)
 
 ### Installation
@@ -115,7 +115,7 @@ The service will be available at `http://localhost:8000`
 ### Environment Setup
 
 1. Copy `.env.example` to `.env`
-2. Configure MongoDB connection
+2. Configure a MongoDB replica-set connection (for example `MONGO_URI=mongodb://localhost:27017/smart_attendance?replicaSet=rs0&directConnection=true`; see the root [README](../../README.md#step-5-start-mongodb-replica-set-required))
 3. Set up Cloudinary credentials
 4. Configure SMTP for emails
 5. Set ML service URL
@@ -153,7 +153,7 @@ See `.env.example` for all configuration options.
 
 **Required Variables:**
 
-- `MONGO_URI`: MongoDB connection string
+- `MONGO_URI`: MongoDB replica-set connection string (required for multi-document schedule transactions)
 - `JWT_SECRET`: Secret key for JWT tokens
 - `CLOUDINARY_*`: Cloudinary credentials
 - `SMTP_*`: Email server configuration

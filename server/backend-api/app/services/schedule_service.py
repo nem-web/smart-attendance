@@ -2,6 +2,9 @@ from typing import List, Dict
 from app.db.mongo import db
 from uuid import uuid4
 import pymongo
+from bson import BSON
+from pymongo.errors import DuplicateKeyError
+
 CANONICAL_DAYS = (
     "Monday",
     "Tuesday",
@@ -12,6 +15,7 @@ CANONICAL_DAYS = (
     "Sunday",
 )
 COLLECTION_NAME = "schedules"
+LOCK_COLLECTION_NAME = "schedule_locks"
 
 
 async def ensure_indexes():
@@ -29,14 +33,41 @@ def generate_slot_id():
     return str(uuid4())
 
 
-async def save_teacher_schedule(teacher_id: str, schedule_data: dict) -> None:
-    """
-    Saves a teacher's schedule by converting the blob format
-    into Subject-based documents. Replaces existing entries for the teacher.
-    """
-    # Delete existing entries for this teacher to ensure clean slate
-    await db[COLLECTION_NAME].delete_many({"teacher_id": teacher_id})
+def _validate_schedule_documents(documents: List[dict]) -> None:
+    """Validate replacement documents before opening a transaction."""
+    required_document_fields = {
+        "subject_id",
+        "teacher_id",
+        "subject_name",
+        "weekly_schedule",
+    }
+    required_slot_fields = {
+        "slot_id",
+        "day",
+        "slot",
+        "start_time",
+        "end_time",
+        "room",
+        "tracked",
+    }
 
+    for document in documents:
+        if not isinstance(document, dict):
+            raise TypeError("Schedule document must be a mapping")
+        if not required_document_fields.issubset(document):
+            raise ValueError("Schedule document is missing required fields")
+        if not isinstance(document["weekly_schedule"], list):
+            raise ValueError("weekly_schedule must be a list")
+
+        for slot in document["weekly_schedule"]:
+            if not isinstance(slot, dict) or not required_slot_fields.issubset(slot):
+                raise ValueError("Schedule slot is missing required fields")
+
+        # Catch non-BSON-serializable values before mutating the database.
+        BSON.encode(document)
+
+
+def _build_schedule_documents(teacher_id: str, schedule_data: dict) -> List[dict]:
     subjects_map = {}
     timetable = schedule_data.get("timetable", []) or []
 
@@ -72,8 +103,57 @@ async def save_teacher_schedule(teacher_id: str, schedule_data: dict) -> None:
             }
             subjects_map[subject_id]["weekly_schedule"].append(slot_entry)
 
-    if subjects_map:
-        await db[COLLECTION_NAME].insert_many(list(subjects_map.values()))
+    documents = list(subjects_map.values())
+    _validate_schedule_documents(documents)
+    return documents
+
+
+async def _ensure_schedule_lock(teacher_id: str) -> None:
+    """Ensure the per-teacher lock document exists before starting a transaction."""
+    try:
+        await db[LOCK_COLLECTION_NAME].update_one(
+            {"_id": teacher_id},
+            {"$setOnInsert": {"version": 0}},
+            upsert=True,
+        )
+    except DuplicateKeyError:
+        # Another concurrent replacement created the lock document first.
+        pass
+
+
+async def save_teacher_schedule(teacher_id: str, schedule_data: dict) -> None:
+    """
+    Saves a teacher's schedule by converting the blob format
+    into Subject-based documents. Replaces existing entries for the teacher
+    atomically within a MongoDB transaction.
+    """
+    documents = _build_schedule_documents(teacher_id, schedule_data)
+    await _ensure_schedule_lock(teacher_id)
+
+    async with await db.client.start_session() as session:
+
+        async def replace_teacher_schedule(transaction_session):
+            # Touch the per-teacher lock document inside the transaction so
+            # concurrent replacements serialize even when the teacher has no
+            # existing schedule documents to conflict on.
+            lock_result = await db[LOCK_COLLECTION_NAME].update_one(
+                {"_id": teacher_id},
+                {"$inc": {"version": 1}},
+                session=transaction_session,
+            )
+            if lock_result.matched_count != 1:
+                raise RuntimeError("Schedule lock document missing")
+
+            collection = db[COLLECTION_NAME]
+            await collection.delete_many(
+                {"teacher_id": teacher_id}, session=transaction_session
+            )
+            if documents:
+                await collection.insert_many(documents, session=transaction_session)
+
+        # with_transaction retries transient transaction errors and handles
+        # unknown commit results. Non-transient failures abort and propagate.
+        await session.with_transaction(replace_teacher_schedule)
 
 
 async def get_teacher_schedule_blob(teacher_id: str) -> dict:

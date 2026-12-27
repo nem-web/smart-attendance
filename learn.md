@@ -25,7 +25,7 @@ This guide is your practical roadmap to learn the codebase, understand the stack
 2. Install Git: [git-scm.com](https://git-scm.com)
 3. For frontend development: Node.js 18+ and npm 9+
 4. For backend development: Python 3.10+ and pip
-5. For database: MongoDB 5.0+
+5. For database: MongoDB 5.0+ configured as a replica set
 6. Configure Git (in terminal):
 
 ```bash

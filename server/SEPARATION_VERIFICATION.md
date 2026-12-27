@@ -85,6 +85,8 @@ ml-service/
 
 ## 🚀 Running the Services
 
+> Schedule writes use multi-document transactions, so MongoDB must run as a replica set. Docker Compose starts a single-node `rs0` replica set automatically. For native runs, follow the [root README](../README.md#step-5-start-mongodb-replica-set-required).
+
 ### Option 1: Docker (Recommended)
 
 #### Run ML Service in Docker

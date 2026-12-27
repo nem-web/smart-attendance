@@ -13,7 +13,7 @@ Before you begin, make sure you have the following installed:
 - [Python](https://www.python.org/) (v3.10 or higher) - Required for backend-api and ml-service
 - [Node.js](https://nodejs.org/) (v18 or higher) - Required for frontend only
 - [Git](https://git-scm.com/)
-- [MongoDB](https://www.mongodb.com/try/download/community) (v5.0 or higher) - For data storage
+- [MongoDB](https://www.mongodb.com/try/download/community) (v5.0 or higher, configured as a replica set) - For data storage
 
 ---
 
@@ -52,6 +52,8 @@ npm run dev
 The frontend will be available at `http://localhost:5173`
 
 #### Backend API Setup
+
+Before starting the backend, ensure MongoDB is running as a replica set (schedule writes use multi-document transactions; see [README.md](README.md#step-5-start-mongodb-replica-set-required)).
 
 ```bash
 cd server/backend-api
