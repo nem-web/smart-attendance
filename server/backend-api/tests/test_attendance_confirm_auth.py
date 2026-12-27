@@ -112,17 +112,13 @@ def test_teacher_of_the_subject_is_recorded(confirm, db, writes):
     assert response.status_code == 200
     assert response.json() == {"ok": True, "present_updated": 1, "absent_updated": 1}
 
-    present, absent = [
-        call.args[1]["$set"] for call in db.subjects.update_one.await_args_list
-    ]
-    assert present == {
-        "students.$[p].attendance.lastMarkedAt": DATE,
-        "students.$[p].attendance.lastMarkedBy": str(TEACHER),
+    confirmed_by = {
+        op._filter["students.student_id"]: op._doc["$set"][
+            "students.$.attendance.lastConfirmedBy"
+        ]
+        for op in db.subjects.bulk_write.await_args.args[0]
     }
-    assert absent == {
-        "students.$[a].attendance.lastMarkedAt": DATE,
-        "students.$[a].attendance.lastMarkedBy": str(TEACHER),
-    }
+    assert confirmed_by == {ENROLLED: str(TEACHER), ENROLLED_TOO: str(TEACHER)}
 
     log = writes.log.await_args.kwargs
     assert log["teacher_id"] == TEACHER

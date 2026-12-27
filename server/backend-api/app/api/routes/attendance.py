@@ -1051,7 +1051,7 @@ async def confirm_attendance(
         )
 
     # Kept as a string: the attendance object is returned as JSON to teachers
-    marked_by = str(teacher_id)
+    confirmed_by = str(teacher_id)
 
     att_date = (selected_date or school_today()).isoformat()
     today = att_date
@@ -1064,10 +1064,7 @@ async def confirm_attendance(
                 "students.$[p].attendance.present": 1,
                 "students.$[p].attendance.total": 1,
             },
-            "$set": {
-                "students.$[p].attendance.lastMarkedAt": att_date,
-                "students.$[p].attendance.lastMarkedBy": marked_by,
-            },
+            "$set": {"students.$[p].attendance.lastMarkedAt": att_date},
         },
         array_filters=[
             {
@@ -1085,10 +1082,7 @@ async def confirm_attendance(
                 "students.$[a].attendance.absent": 1,
                 "students.$[a].attendance.total": 1,
             },
-            "$set": {
-                "students.$[a].attendance.lastMarkedAt": att_date,
-                "students.$[a].attendance.lastMarkedBy": marked_by,
-            },
+            "$set": {"students.$[a].attendance.lastMarkedAt": att_date},
         },
         array_filters=[
             {
@@ -1098,7 +1092,8 @@ async def confirm_attendance(
         ],
     )
 
-    # Recalculate percentages for updated students
+    # Recalculate percentages and record the teacher for all submitted students,
+    # also those already marked today (for example by QR), whose counters stay
     all_updated_oids = set(present_oids) | set(absent_oids)
     if all_updated_oids:
         # Refetch to get updated totals
@@ -1121,6 +1116,9 @@ async def confirm_attendance(
                             {
                                 "$set": {
                                     "students.$.attendance.percentage": percentage,
+                                    "students.$.attendance.lastConfirmedBy": (
+                                        confirmed_by
+                                    ),
                                 }
                             },
                         )

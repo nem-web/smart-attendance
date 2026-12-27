@@ -167,3 +167,51 @@ async def test_confirm_attendance_deduplicates_ids_and_writes_summary(
     assert daily_record["present"] == 1
     assert daily_record["absent"] == 1
     assert daily_record["total"] == 2
+
+
+@pytest.mark.asyncio
+async def test_confirm_records_the_teacher_for_students_already_marked_today(
+    client: AsyncClient, db, login_teacher
+):
+    """A QR scan earlier that day keeps its counters, but the teacher is recorded."""
+    subject_id = ObjectId()
+    teacher_id = ObjectId()
+    scanned = ObjectId()
+    absent = ObjectId()
+    today = date.today().isoformat()
+    marked = {"total": 1, "lastMarkedAt": today, "lastConfirmedBy": "someone else"}
+
+    await db.subjects.insert_one(
+        {
+            "_id": subject_id,
+            "professor_ids": [ObjectId(), teacher_id],
+            "students": [
+                {
+                    "student_id": scanned,
+                    "attendance": {"present": 1, "absent": 0, **marked},
+                },
+                {
+                    "student_id": absent,
+                    "attendance": {"present": 0, "absent": 1, **marked},
+                },
+            ],
+        }
+    )
+
+    response = await client.post(
+        "/attendance/confirm",
+        headers=await login_teacher(teacher_id),
+        json={
+            "subject_id": str(subject_id),
+            "date": today,
+            "present_students": [str(scanned)],
+            "absent_students": [str(absent)],
+        },
+    )
+    assert response.status_code == 200
+
+    subject = await db.subjects.find_one({"_id": subject_id})
+    first, second = [s["attendance"] for s in subject["students"]]
+    assert first["lastConfirmedBy"] == second["lastConfirmedBy"] == str(teacher_id)
+    assert (first["present"], first["total"]) == (1, 1)
+    assert (second["absent"], second["total"]) == (1, 1)
