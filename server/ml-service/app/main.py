@@ -1,3 +1,4 @@
+import hmac
 import os
 import time
 from contextlib import asynccontextmanager
@@ -70,7 +71,10 @@ def create_app() -> FastAPI:
                 content={"detail": "X-API-Key header is missing"},
                 headers={"WWW-Authenticate": "Api-Key"},
             )
-        if api_key != settings.ML_API_KEY:
+        if not hmac.compare_digest(
+            api_key.encode("utf-8"),
+            settings.ML_API_KEY.encode("utf-8"),
+        ):
             return JSONResponse(
                 status_code=401,
                 content={"detail": "Invalid API key"},

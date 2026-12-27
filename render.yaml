@@ -12,6 +12,8 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11
+      - key: ML_API_KEY
+        sync: false
 
   # ML Service
   - type: web
@@ -26,3 +28,5 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: 3.11
+      - key: ML_API_KEY
+        sync: false

@@ -175,6 +175,9 @@ python3 download_models.py
 # Copy environment file
 cp .env.example .env
 
+# Generate a unique local development API key
+printf 'ML_API_KEY=%s\n' "$(openssl rand -hex 32)" > .env
+
 # Run the service
 python -m app.main
 ```
@@ -198,12 +201,17 @@ The model is automatically downloaded during container startup via the `entrypoi
 
 ### Testing
 
+Export your configured `ML_API_KEY` into the shell environment before running the curl or Docker commands below.
+
+
 ```bash
 # Test health endpoint
-curl http://localhost:8001/health
+curl http://localhost:8001/health \
+  -H "X-API-Key: $ML_API_KEY"
 
 # Test face encoding (requires base64 image)
 curl -X POST http://localhost:8001/api/ml/encode-face \
+  -H "X-API-Key: $ML_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"image_base64": "YOUR_BASE64_IMAGE"}'
 ```
@@ -227,6 +235,7 @@ The Dockerfile includes an entrypoint script that will download the model if it'
 ```bash
 docker run -p 8001:8001 \
   -e LOG_LEVEL=info \
+  -e ML_API_KEY \
   ml-service:latest
 ```
 
@@ -425,10 +434,14 @@ Interactive API docs available at:
 
 ## Security
 
-- No authentication required (handled by backend API)
-- Should be deployed in private network
-- Use firewall rules to restrict access
-- Consider API gateway for production
+- All ML API requests require a valid `X-API-Key` header.
+- Configure `ML_API_KEY` explicitly before starting the service.
+- The legacy `API_KEY` variable remains supported.
+- Missing, blank, or insecure fallback keys prevent startup.
+- Use the same secret in the backend and ML service environments.
+- Provision production secrets through the Render dashboard.
+- Never commit API keys or `.env` files to source control.
+- Restrict ML service access using private networks and firewall rules.
 
 ## Contributing
 
