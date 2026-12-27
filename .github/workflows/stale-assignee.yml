@@ -1,0 +1,106 @@
+name: Assignee PR reminder
+
+on:
+  schedule:
+    - cron: '30 3 * * *' # daily, 09:00 IST
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only log what would happen
+        type: boolean
+        default: true
+
+permissions:
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: assignee-pr-reminder
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remind or unassign
+        uses: actions/github-script@v8
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+        with:
+          script: |
+            const REMIND_AFTER_DAYS = 2;   // quiet this long: send a reminder
+            const UNASSIGN_AFTER_DAYS = 3; // no reply this long after it: unassign
+
+            const { owner, repo } = context.repo;
+            const dryRun = process.env.DRY_RUN === 'true';
+            const DAY = 24 * 60 * 60 * 1000;
+            const SLACK = 60 * 60 * 1000; // cron start times vary a little
+            const now = Date.now();
+            const latest = dates => Math.max(0, ...dates.map(d => Date.parse(d)));
+
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', assignee: '*', per_page: 100,
+            });
+
+            for (const issue of issues) {
+              if (issue.pull_request) continue;
+              const issue_number = issue.number;
+              try {
+                const timeline = await github.paginate(github.rest.issues.listEventsForTimeline, {
+                  owner, repo, issue_number, per_page: 100,
+                });
+
+                for (const { login, type } of issue.assignees) {
+                  if (type === 'Bot') continue;
+
+                  // Skip if they have an open or merged PR that references this issue
+                  const hasPR = timeline.some(e => {
+                    const src = e.event === 'cross-referenced' && e.source?.issue;
+                    return src && src.pull_request && src.user?.login === login &&
+                      (src.state === 'open' || src.pull_request.merged_at);
+                  });
+                  if (hasPR) continue;
+
+                  const assignedAt = latest(timeline
+                    .filter(e => e.event === 'assigned' && e.assignee?.login === login)
+                    .map(e => e.created_at)) || Date.parse(issue.created_at);
+
+                  const comments = timeline.filter(e => e.event === 'commented');
+                  const lastReply = latest(comments
+                    .filter(c => c.user?.login === login)
+                    .map(c => c.created_at));
+                  const lastActive = Math.max(assignedAt, lastReply);
+
+                  const marker = `<!-- pr-reminder:${login} -->`;
+                  const remindedAt = latest(comments
+                    .filter(c => c.user?.login === 'github-actions[bot]' && c.body?.includes(marker))
+                    .map(c => c.created_at));
+
+                  if (remindedAt > lastActive) {
+                    // Reminded, and no reply since
+                    if (now - remindedAt < UNASSIGN_AFTER_DAYS * DAY - SLACK) continue;
+                    core.info(`#${issue_number}: unassign ${login}`);
+                    if (dryRun) continue;
+                    await github.rest.issues.removeAssignees({
+                      owner, repo, issue_number, assignees: [login],
+                    });
+                    await github.rest.issues.createComment({
+                      owner, repo, issue_number,
+                      body: `@${login}, you have been unassigned because there was no reply ` +
+                        `for ${UNASSIGN_AFTER_DAYS} days after the reminder. ` +
+                        `Comment here if you would like to pick it up again.`,
+                    });
+                  } else if (now - lastActive > REMIND_AFTER_DAYS * DAY) {
+                    core.info(`#${issue_number}: remind ${login}`);
+                    if (dryRun) continue;
+                    await github.rest.issues.createComment({
+                      owner, repo, issue_number,
+                      body: `${marker}\n👋 @${login}, you have not raised a PR for this issue yet. ` +
+                        `Please open one or reply with an update. Without a reply in ` +
+                        `${UNASSIGN_AFTER_DAYS} days, you will be unassigned.`,
+                    });
+                  }
+                }
+              } catch (error) {
+                core.warning(`#${issue_number}: ${error.message}`);
+              }
+            }
