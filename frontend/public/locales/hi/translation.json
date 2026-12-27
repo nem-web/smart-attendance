@@ -265,6 +265,7 @@
       "increase": "रुझान ऊपर",
       "decrease": "रुझान नीचे",
       "no_change": "कोई बदलाव नहीं",
+      "unknown": "रुझान उपलब्ध नहीं",
       "percentage_points": "प्रतिशत अंक",
       "absent": "अनुपस्थित",
       "all_classes": "सभी कक्षाओं में",
@@ -351,6 +352,7 @@
     },
     "trend": {
       "no_change": "कोई बदलाव नहीं",
+      "unknown": "रुझान उपलब्ध नहीं",
       "vs_last_month": "पिछले महीने की तुलना में",
       "stable": "स्थिर",
       "percentage_points": "प्रतिशत अंक"

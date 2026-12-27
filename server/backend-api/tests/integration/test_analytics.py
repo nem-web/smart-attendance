@@ -904,12 +904,36 @@ async def test_dashboard_stats_week_fallback_trend(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_dashboard_stats_no_data_is_neutral(monkeypatch):
+async def test_dashboard_stats_today_without_prior_data_is_unknown(monkeypatch):
+    today = date(2026, 1, 7)
+    _mock_dashboard_stats(
+        monkeypatch,
+        {
+            (today, today): {
+                "present": 90,
+                "absent": 10,
+                "late": 0,
+                "total": 100,
+            }
+        },
+        today,
+    )
+
+    result = await _call_dashboard_stats()
+
+    assert result["timeframe"] == "today"
+    assert result["trend"] == "unknown"
+    assert result["increase"] is None
+    assert result["trendChange"] is None
+
+
+@pytest.mark.asyncio
+async def test_dashboard_stats_no_data_is_unknown(monkeypatch):
     _mock_dashboard_stats(monkeypatch, {}, date(2026, 1, 7))
 
     result = await _call_dashboard_stats()
 
     assert result["attendanceRate"] == 0
-    assert result["trend"] == "neutral"
-    assert result["increase"] is False
-    assert result["trendChange"] == 0
+    assert result["trend"] == "unknown"
+    assert result["increase"] is None
+    assert result["trendChange"] is None

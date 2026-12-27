@@ -102,7 +102,7 @@ def _attendance_trend(current: dict, previous: dict) -> dict:
     previous_total = previous.get("total") or 0
     current_total = current.get("total") or 0
     if previous_total <= 0 or current_total <= 0:
-        return {"trend": "neutral", "increase": False, "trendChange": 0}
+        return {"trend": "unknown", "increase": None, "trendChange": None}
     current_rate = (current.get("present") or 0) / current_total * 100 if current_total > 0 else 0
     previous_rate = (previous.get("present") or 0) / previous_total * 100
     trend_change = round(current_rate - previous_rate, 2)
@@ -133,9 +133,9 @@ async def get_dashboard_stats(
             "attendanceRate": 0,
             "absent": 0,
             "late": 0,
-            "trend": "neutral",
-            "increase": False,
-            "trendChange": 0,
+            "trend": "unknown",
+            "increase": None,
+            "trendChange": None,
         }
 
     subject_ids = [s["_id"] for s in subjects]

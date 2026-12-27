@@ -66,6 +66,7 @@ describe('Dashboard Component', () => {
         ['up', 5, true, 'dashboard.stats.increase'],
         ['down', -5, false, 'dashboard.stats.decrease'],
         ['neutral', 0, false, 'dashboard.stats.no_change'],
+        ['unknown', null, null, 'dashboard.stats.unknown'],
     ])('shows the %s attendance trend', async (trend, trendChange, increase, label) => {
         mockFetchDashboardStats.mockResolvedValue({
             timeframe: 'today',
@@ -88,9 +89,16 @@ describe('Dashboard Component', () => {
                 (content) =>
                     content.includes(label) &&
                     content.includes(
-                        `${Math.abs(trendChange)} dashboard.stats.percentage_points`
+                        trendChange === null
+                        ? label
+                        : `${Math.abs(trendChange)} dashboard.stats.percentage_points`
                     )
             )
         ).toBeInTheDocument();
+        if (trendChange === null) {
+            expect(
+                screen.queryByText(/dashboard\.stats\.percentage_points/)
+            ).not.toBeInTheDocument();
+        }
     });
 });

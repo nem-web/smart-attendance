@@ -277,19 +277,21 @@ export default function Dashboard() {
         : trendChange < 0
           ? 'down'
           : 'neutral'
-      : ['up', 'down', 'neutral'].includes(dashboardStats?.trend)
+      : ['up', 'down', 'neutral', 'unknown'].includes(dashboardStats?.trend)
         ? dashboardStats.trend
         : dashboardStats?.increase
           ? 'up'
           : dashboardStats?.increase === false
             ? 'down'
-            : 'neutral';
+            : 'unknown';
   const trendLabel =
     trendDirection === 'up'
       ? t('dashboard.stats.increase')
       : trendDirection === 'down'
         ? t('dashboard.stats.decrease')
-        : t('dashboard.stats.no_change');
+        : trendDirection === 'neutral'
+        ? t('dashboard.stats.no_change')
+        : t('dashboard.stats.unknown');
   const trendChangeLabel =
     trendChange !== null
       ? `${Math.abs(trendChange)} ${t('dashboard.stats.percentage_points')}`
