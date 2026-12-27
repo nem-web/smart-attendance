@@ -66,7 +66,10 @@ oauth = OAuth()
     override_defaults=True,
 )
 async def register(
-    request: Request, response: Response, payload: RegisterRequest, background_tasks: BackgroundTasks
+    request: Request,
+    response: Response,
+    payload: RegisterRequest,
+    background_tasks: BackgroundTasks,
 ):
     # Check existing user
     existing = await db.users.find_one({"email": payload.email})
@@ -313,7 +316,9 @@ async def login(request: Request, response: Response, payload: LoginRequest):
 
 @router.post("/refresh-token", response_model=UserResponse)
 @limiter.limit("5/minute")
-async def refresh_token_endpoint(request: Request, response: Response, payload: RefreshTokenRequest):
+async def refresh_token_endpoint(
+    request: Request, response: Response, payload: RefreshTokenRequest
+):
     try:
         decoded = decode_jwt(payload.refresh_token)
         if decoded.get("type") != "refresh":
@@ -515,7 +520,9 @@ async def forgot_password(
 @router.post("/verify-otp", response_model=VerifyOtpResponse)
 @limiter.limit("3/minute")  # Per IP: 3 attempts per minute
 @limiter.limit("10/hour")  # Per IP: 10 attempts per hour
-async def verify_otp(request: Request, response: Response, payload: VerifyOtpRequest) -> dict:
+async def verify_otp(
+    request: Request, response: Response, payload: VerifyOtpRequest
+) -> dict:
     """
     Verify the OTP sent to the user's email.
 
@@ -564,7 +571,9 @@ async def verify_otp(request: Request, response: Response, payload: VerifyOtpReq
 @router.post("/reset-password", response_model=ResetPasswordResponse)
 @limiter.limit("3/minute")  # Per IP: 3 attempts per minute
 @limiter.limit("10/hour")  # Per IP: 10 attempts per hour
-async def reset_password(request: Request, response: Response, payload: ResetPasswordRequest) -> dict:
+async def reset_password(
+    request: Request, response: Response, payload: ResetPasswordRequest
+) -> dict:
     """
     Set a new password after OTP verification.
 
@@ -1085,7 +1094,10 @@ async def logout(request: Request):
         raise HTTPException(status_code=401, detail="Invalid token")
 
     try:
-        user = await db.users.find_one({"_id": obj_id}, {"role": 1, "current_active_session": 1})
+        user = await db.users.find_one(
+            {"_id": obj_id},
+            {"role": 1, "current_active_session": 1},
+        )
 
         if not user:
             logger.warning("Logout attempted for non-existent user: %s", user_id)
@@ -1115,7 +1127,9 @@ async def logout(request: Request):
             update_query["$unset"] = {"current_active_session": 1}
 
         if user.get("role") == "student":
-            update_query.setdefault("$set", {})["last_logout_time"] = datetime.now(timezone.utc)
+            update_query.setdefault("$set", {})[
+                "last_logout_time"
+            ] = datetime.now(timezone.utc)
 
         if update_query:
             await db.users.update_one({"_id": obj_id}, update_query)
