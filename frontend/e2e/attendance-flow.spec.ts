@@ -34,7 +34,7 @@ test.describe('End-to-End Flow', () => {
     await expect(page).toHaveURL(/\/login/);
 
     // 6. Verify login page loaded
-    await expect(page.getByRole('heading', { name: 'Welcome' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Sign in to your account' })).toBeVisible();
 
     // 7. Attempt Login (Should fail due to unverified email)
     await page.getByPlaceholder('Enter your email').fill(email);

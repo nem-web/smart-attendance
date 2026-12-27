@@ -110,6 +110,23 @@ src/
 
 ### End-to-End (Playwright)
 
+#### Smoke Suite (CI, no backend required)
+
+The deterministic smoke suite (`frontend/e2e/smoke.spec.ts`) mocks API and ML responses with synthetic non-PII data, verifies auth redirects, teacher registration, OAuth callback hash stripping, mobile responsive layout, privacy-safe telemetry emission, and checks `/login` load metrics against `frontend/e2e/perf-baseline.json`.
+
+1. Install Playwright Chromium:
+   ```bash
+   cd frontend
+   npx playwright install chromium
+   ```
+2. Run the smoke suite:
+   ```bash
+   npm run test:e2e:smoke
+   ```
+   A sanitized performance summary is written to `frontend/test-results/perf-summary.json`.
+
+#### Full Attendance Flow (requires running services)
+
 Requires all services (Backend, ML, Mongo, Frontend) to be running.
 
 1. Install Playwright browsers:
@@ -119,9 +136,17 @@ Requires all services (Backend, ML, Mongo, Frontend) to be running.
    ```
 2. Run E2E tests:
    ```bash
-   npx playwright test
+   PLAYWRIGHT_SKIP_WEBSERVER=true npx playwright test e2e/attendance-flow.spec.ts
    ```
    Review results in `playwright-report/`.
+
+### Frontend Performance & Error Telemetry
+
+`frontend/src/utils/telemetry.js` captures Core Web Vitals (`TTFB`, `FCP`, `LCP`, `CLS`, `INP`) and runtime errors (`window.error`, `unhandledrejection`, React `ErrorBoundary`) with strict PII, token, query/hash, stack trace, and image data exclusion.
+
+- Disabled by default unless `VITE_TELEMETRY_ENABLED=true` or a valid HTTPS (or loopback HTTP) `VITE_TELEMETRY_ENDPOINT` is configured.
+- Always respects `VITE_TELEMETRY_ENABLED=false`, browser `Do Not Track`, and `Global Privacy Control`.
+- Supports `VITE_TELEMETRY_SAMPLE_RATE` (`0`–`1`) and `VITE_APP_VERSION`.
 
 ## Code Quality
 
