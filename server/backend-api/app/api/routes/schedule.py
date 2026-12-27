@@ -1,9 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from datetime import datetime
 from typing import List, Optional
 from pydantic import BaseModel
-import os
-import pytz
 from uuid import uuid4
 import re
 from pydantic import BaseModel, field_validator, model_validator
@@ -13,6 +10,7 @@ from app.api.deps import get_current_teacher
 from app.services import attendance_daily, schedule_service
 from app.db.mongo import db
 from app.db.subjects_repo import get_subjects_by_ids
+from app.utils.school_time import school_today
 
 router = APIRouter(prefix="/schedule", tags=["schedule"])
 TIME_PATTERN = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$", re.ASCII)
@@ -188,13 +186,7 @@ async def get_today_schedule(current: dict = Depends(get_current_teacher)):
 
     teacher_id = str(teacher.get("userId"))
 
-    # Get current day of week with timezone awareness
-    timezone_str = os.getenv("SCHOOL_TIMEZONE", "Asia/Kolkata")
-    try:
-        school_tz = pytz.timezone(timezone_str)
-    except pytz.UnknownTimeZoneError:
-        school_tz = pytz.timezone("Asia/Kolkata")
-
+    # Get current day of week in the school's time zone
     days_of_week = [
         "Monday",
         "Tuesday",
@@ -204,8 +196,8 @@ async def get_today_schedule(current: dict = Depends(get_current_teacher)):
         "Saturday",
         "Sunday",
     ]
-    now_in_school_tz = datetime.now(school_tz)
-    current_day = days_of_week[now_in_school_tz.weekday()]
+    today = school_today()
+    current_day = days_of_week[today.weekday()]
 
     # Use the service to fetch schedule entries
     entries = await schedule_service.get_today_schedule_entries(teacher_id, current_day)
@@ -213,7 +205,7 @@ async def get_today_schedule(current: dict = Depends(get_current_teacher)):
     # Attendance is stored once per subject and date, so one query covers all classes
     marked_subject_ids = await attendance_daily.get_marked_subject_ids(
         [str(entry["subject_id"]) for entry in entries if entry.get("subject_id")],
-        now_in_school_tz.date().isoformat(),
+        today.isoformat(),
     )
 
     today_classes = []

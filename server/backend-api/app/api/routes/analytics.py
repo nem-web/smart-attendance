@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from app.core.security import get_current_user
 from app.db.mongo import db
 from app.schemas.analytics import SubjectStatsResponse, StudentStat
+from app.utils.school_time import school_today
 
 router = APIRouter(prefix="/analytics", tags=["Analytics"])
 
@@ -85,8 +86,8 @@ async def get_dashboard_stats(
 
     subject_ids = [s["_id"] for s in subjects]
 
-    now = datetime.now()
-    today_str = now.strftime("%Y-%m-%d")
+    today = school_today()
+    today_str = today.isoformat()
 
     # 1. Try Fetching Today's Stats
     pipeline_today = [
@@ -118,8 +119,7 @@ async def get_dashboard_stats(
         }
 
     # 2. Fallback to This Week
-    start_of_week = now - timedelta(days=now.weekday())
-    start_of_week_str = start_of_week.strftime("%Y-%m-%d")
+    start_of_week_str = (today - timedelta(days=today.weekday())).isoformat()
 
     pipeline_week = [
         {"$match": {"subjectId": {"$in": subject_ids}}},

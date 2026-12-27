@@ -66,7 +66,7 @@ def get_today(monkeypatch, attendance):
     def _get_today(*entries):
         lookup = AsyncMock(return_value=list(entries))
         with (
-            patch("app.api.routes.schedule.datetime", FrozenDatetime),
+            patch("app.utils.school_time.datetime", FrozenDatetime),
             patch("app.services.schedule_service.get_today_schedule_entries", lookup),
             TestClient(app) as client,
         ):
