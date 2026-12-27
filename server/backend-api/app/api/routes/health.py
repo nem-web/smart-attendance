@@ -74,6 +74,7 @@ async def health_check():
 async def detailed_health():
     db_status = await check_database()
     ml_status = await check_ml_service()
+    ml_status["scope"] = "reachability"
     storage_status = await check_storage()
 
     checks = {"database": db_status, "ml_service": ml_status, "storage": storage_status}
