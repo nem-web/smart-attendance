@@ -98,3 +98,51 @@ jobs:
     - name: Test
       working-directory: frontend
       run: npm test
+
+  frontend-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Use Node.js 20
+      uses: actions/setup-node@v4
+      with:
+        node-version: 20
+        cache: 'npm'
+        cache-dependency-path: frontend/package-lock.json
+
+    - name: Install dependencies
+      working-directory: frontend
+      run: npm ci
+
+    - name: Install Playwright Chromium
+      working-directory: frontend
+      run: npx playwright install --with-deps chromium
+
+    - name: Run Playwright smoke tests
+      working-directory: frontend
+      env:
+        CI: 'true'
+      run: npm run test:e2e:smoke
+
+    - name: Upload sanitized performance summary
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: frontend-perf-summary
+        path: frontend/test-results/perf-summary.json
+        if-no-files-found: ignore
+        retention-days: 7
+
+    - name: Upload Playwright report on failure
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: frontend-playwright-report
+        path: frontend/playwright-report/
+        if-no-files-found: ignore
+        retention-days: 7
