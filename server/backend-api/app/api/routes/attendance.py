@@ -2,7 +2,6 @@ import base64
 import base64
 import logging
 import time
-from datetime import date
 from typing import Dict
 
 from bson import ObjectId
@@ -34,6 +33,7 @@ from app.utils.geo import calculate_distance
 from app.schemas.attendance import QRAttendanceRequest
 from app.core.security import get_current_user
 from app.utils.jwt_token import decode_jwt
+from app.utils.school_time import school_today
 from fastapi import Depends
 
 from app.services.attendance_socket_service import stop_and_save_session, sio
@@ -557,7 +557,7 @@ async def mark_attendance_qr(
         logger.debug("Skipping distance calculation: teacher location is 0.0")
 
     # 3. Mark Attendance (Update Subject)
-    today = date.today().isoformat()
+    today = school_today().isoformat()
 
     # Check if student has already marked attendance today for this subject
     existing_subject = await db.subjects.find_one(
@@ -1029,7 +1029,7 @@ async def confirm_attendance(payload: AttendanceConfirm):
     if not subject:
         raise HTTPException(status_code=404, detail="Subject not found")
 
-    att_date = selected_date.isoformat() if selected_date else date.today().isoformat()
+    att_date = (selected_date or school_today()).isoformat()
     today = att_date
 
     # Mark PRESENT students

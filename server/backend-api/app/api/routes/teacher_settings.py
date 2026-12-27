@@ -16,6 +16,7 @@ from app.schemas.schedule import Schedule
 from app.services.attendance_alerts import send_low_attendance_for_teacher
 from app.utils.file_security import file_validator
 from app.utils.rate_limiter import enforce_upload_rate_limit
+from app.utils.school_time import school_today
 
 logger = logging.getLogger(__name__)
 
@@ -529,7 +530,7 @@ async def get_students_attendance_trends(
         return {}
 
     # Calculate date ranges for current and previous week
-    today = datetime.now().date()
+    today = school_today()
     current_week_start = today - timedelta(days=today.weekday())  # Monday
     previous_week_start = current_week_start - timedelta(days=7)
     previous_week_end = current_week_start - timedelta(days=1)
