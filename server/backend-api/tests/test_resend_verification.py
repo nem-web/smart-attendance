@@ -268,3 +268,69 @@ def test_resend_verification_failure_without_old_token(
         "verification_token": "",
         "verification_expiry": "",
     }
+
+
+def test_resend_response_is_sent_before_email_delivery(mock_deps):
+    """The HTTP response must be sent before the email provider is called."""
+    from fastapi.testclient import TestClient
+
+    mock_db, mock_brevo = mock_deps
+
+    mock_db.users.find_one = AsyncMock(
+        return_value={
+            "_id": "user123",
+            "email": "user@example.com",
+            "name": "Test User",
+            "is_verified": False,
+        }
+    )
+    mock_db.users.update_one = AsyncMock()
+
+    response_body_sent = [False]
+    email_called_after_response = [False]
+
+    class ResponseSentMiddleware:
+        def __init__(self, app, response_state):
+            self.app = app
+            self.response_state = response_state
+
+        async def __call__(self, scope, receive, send):
+            async def send_wrapper(message):
+                if message["type"] == "http.response.body":
+                    self.response_state[0] = True
+                await send(message)
+
+            await self.app(scope, receive, send_wrapper)
+
+    async def send_email(**kwargs):
+        assert response_body_sent[0], (
+            "Email delivery started before the HTTP response was sent"
+        )
+        email_called_after_response[0] = True
+
+    mock_brevo.send_verification_email = AsyncMock(
+        side_effect=send_email
+    )
+
+    app = FastAPI()
+    app.add_middleware(
+        ResponseSentMiddleware,
+        response_state=response_body_sent,
+    )
+    app.include_router(router)
+
+    original = limiter.enabled
+    limiter.enabled = False
+
+    try:
+        with TestClient(app) as test_client:
+            response = test_client.post(
+                "/auth/resend-verification",
+                params={"email": "user@example.com"},
+            )
+
+        assert response.status_code == 200
+        assert email_called_after_response[0]
+        mock_brevo.send_verification_email.assert_awaited_once()
+    finally:
+        limiter.enabled = original

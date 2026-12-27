@@ -672,6 +672,53 @@ async def verify_email(token: str = Query(...)):
 
 
 
+async def _send_resend_verification_email(
+    user: dict,
+    email: str,
+    verification_token: str,
+    verify_link: str,
+):
+    """Send verification email and restore previous token fields on failure."""
+    try:
+        await BrevoEmailService.send_verification_email(
+            to_email=email,
+            user=user.get("name", ""),
+            verification_link=verify_link,
+        )
+
+    except Exception:
+        logger.exception("Failed to resend verification email to %s", email)
+
+        restore_set = {}
+        restore_unset = {}
+
+        for field in ("verification_token", "verification_expiry"):
+            if field in user:
+                restore_set[field] = user[field]
+            else:
+                restore_unset[field] = ""
+
+        restore_update = {}
+        if restore_set:
+            restore_update["$set"] = restore_set
+        if restore_unset:
+            restore_update["$unset"] = restore_unset
+
+        if restore_update:
+            try:
+                await db.users.update_one(
+                    {
+                        "_id": user["_id"],
+                        "verification_token": verification_token,
+                    },
+                    restore_update,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to restore verification token for %s", email
+                )
+
+
 @router.post("/resend-verification")
 @limiter.limit(
     "5/minute",
@@ -683,7 +730,12 @@ async def verify_email(token: str = Query(...)):
     key_func=get_client_ip_for_rate_limit,
     override_defaults=True,
 )
-async def resend_verification_email(request: Request, response: Response, email: str):
+async def resend_verification_email(
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    email: str,
+):
     """
     Resend verification email without exposing whether an account exists.
     """
@@ -714,40 +766,13 @@ async def resend_verification_email(request: Request, response: Response, email:
         f"{BACKEND_BASE_URL}/auth/verify-email?token={verification_token}"
     )
 
-    try:
-        await BrevoEmailService.send_verification_email(
-            to_email=email,
-            user=user.get("name", ""),
-            verification_link=verify_link,
-        )
-
-    except Exception:
-        logger.exception("Failed to resend verification email to %s", email)
-
-        # Restore the previous token and expiry when email delivery fails.
-        restore_set = {}
-        restore_unset = {}
-
-        for field in ("verification_token", "verification_expiry"):
-            if field in user:
-                restore_set[field] = user[field]
-            else:
-                restore_unset[field] = ""
-
-        restore_update = {}
-        if restore_set:
-            restore_update["$set"] = restore_set
-        if restore_unset:
-            restore_update["$unset"] = restore_unset
-
-        if restore_update:
-            await db.users.update_one(
-                {
-                    "_id": user["_id"],
-                    "verification_token": verification_token,
-                },
-                restore_update,
-            )
+    background_tasks.add_task(
+        _send_resend_verification_email,
+        user,
+        email,
+        verification_token,
+        verify_link,
+    )
 
     return generic_response
 
