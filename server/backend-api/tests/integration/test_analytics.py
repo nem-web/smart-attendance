@@ -5,7 +5,9 @@ Integration tests for analytics endpoints.
 import pytest
 from httpx import AsyncClient
 from bson import ObjectId
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+
+from app.api.routes import analytics
 
 
 @pytest.mark.asyncio
@@ -417,6 +419,8 @@ async def test_analytics_teacher_only(
     assert "Only teachers" in response.json()["detail"]
 
 
+
+
 @pytest.mark.asyncio
 async def test_attendance_trend_forbidden_for_unowned_class(
     client: AsyncClient, db, teacher_token_header
@@ -807,3 +811,129 @@ async def test_global_stats_non_teacher(client: AsyncClient, db, student_token_h
 
     assert response.status_code == 403
     assert "Only teachers" in response.json()["detail"]
+
+
+def _mock_dashboard_stats(monkeypatch, totals_by_range, today):
+    async def fake_teacher_subjects(teacher_oid):
+        return [{"_id": "subject-1"}]
+
+    async def fake_totals(db, subject_ids, start_date, end_date):
+        return totals_by_range.get(
+            (start_date, end_date),
+            {"present": 0, "absent": 0, "late": 0, "total": 0},
+        )
+
+    monkeypatch.setattr(analytics, "_get_teacher_subjects", fake_teacher_subjects)
+    monkeypatch.setattr(analytics, "_get_attendance_totals", fake_totals)
+    monkeypatch.setattr(analytics, "school_today", lambda: today)
+
+
+async def _call_dashboard_stats():
+    return await analytics.get_dashboard_stats(
+        {"id": str(ObjectId()), "role": "teacher"},
+    )
+
+
+@pytest.mark.parametrize(
+    "present,trend,increase,trend_change",
+    [(90, "up", True, 5), (80, "down", False, -5), (85, "neutral", False, 0)],
+)
+@pytest.mark.asyncio
+async def test_dashboard_stats_today_trend(
+    monkeypatch, present, trend, increase, trend_change
+):
+    today = date(2026, 1, 7)
+    yesterday = date(2026, 1, 6)
+    _mock_dashboard_stats(
+        monkeypatch,
+        {
+            (today, today): {
+                "present": present,
+                "absent": 100 - present,
+                "late": 0,
+                "total": 100,
+            },
+            (yesterday, yesterday): {
+                "present": 85,
+                "absent": 15,
+                "late": 0,
+                "total": 100,
+            },
+        },
+        today,
+    )
+
+    result = await _call_dashboard_stats()
+
+    assert result["timeframe"] == "today"
+    assert result["trend"] == trend
+    assert result["increase"] is increase
+    assert result["trendChange"] == trend_change
+
+
+@pytest.mark.asyncio
+async def test_dashboard_stats_week_fallback_trend(monkeypatch):
+    # Wednesday: compare Mon-Wed with the previous Mon-Wed only.
+    today = date(2026, 1, 7)
+    _mock_dashboard_stats(
+        monkeypatch,
+        {
+            (date(2026, 1, 5), today): {
+                "present": 240,
+                "absent": 60,
+                "late": 0,
+                "total": 300,
+            },
+            (date(2025, 12, 29), date(2025, 12, 31)): {
+                "present": 210,
+                "absent": 90,
+                "late": 0,
+                "total": 300,
+            },
+        },
+        today,
+    )
+
+    result = await _call_dashboard_stats()
+
+    assert result["timeframe"] == "week"
+    assert result["attendanceRate"] == 80
+    assert result["trend"] == "up"
+    assert result["increase"] is True
+    assert result["trendChange"] == 10
+
+
+@pytest.mark.asyncio
+async def test_dashboard_stats_today_without_prior_data_is_unknown(monkeypatch):
+    today = date(2026, 1, 7)
+    _mock_dashboard_stats(
+        monkeypatch,
+        {
+            (today, today): {
+                "present": 90,
+                "absent": 10,
+                "late": 0,
+                "total": 100,
+            }
+        },
+        today,
+    )
+
+    result = await _call_dashboard_stats()
+
+    assert result["timeframe"] == "today"
+    assert result["trend"] == "unknown"
+    assert result["increase"] is None
+    assert result["trendChange"] is None
+
+
+@pytest.mark.asyncio
+async def test_dashboard_stats_no_data_is_unknown(monkeypatch):
+    _mock_dashboard_stats(monkeypatch, {}, date(2026, 1, 7))
+
+    result = await _call_dashboard_stats()
+
+    assert result["attendanceRate"] == 0
+    assert result["trend"] == "unknown"
+    assert result["increase"] is None
+    assert result["trendChange"] is None

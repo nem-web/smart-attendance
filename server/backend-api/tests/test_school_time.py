@@ -132,11 +132,15 @@ async def test_dashboard_reads_the_school_date_and_week():
     with patch.object(analytics, "db", db):
         await analytics.get_dashboard_stats({"id": str(TEACHER), "role": "teacher"})
 
-    today, week = [c.args[0] for c in db.attendance_daily.aggregate.call_args_list]
-    assert today[1] == {"$project": {"todaydata": f"$daily.{SCHOOL_DATE}"}}
+    today, yesterday, week, previous_week = [
+        c.args[0] for c in db.attendance_daily.aggregate.call_args_list
+    ]
+    assert today[3] == {"$match": {"daily_entries.k": {"$in": [SCHOOL_DATE]}}}
+    assert yesterday[3] == {"$match": {"daily_entries.k": {"$in": ["2026-01-04"]}}}
     # Monday at the school starts a new week, although it is still Sunday in UTC
-    assert week[3] == {
-        "$match": {"dailyArray.k": {"$gte": SCHOOL_DATE, "$lte": SCHOOL_DATE}}
+    assert week[3] == {"$match": {"daily_entries.k": {"$in": [SCHOOL_DATE]}}}
+    assert previous_week[3] == {
+        "$match": {"daily_entries.k": {"$in": ["2025-12-29"]}}
     }
 
 

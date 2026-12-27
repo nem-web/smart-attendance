@@ -2,7 +2,8 @@
 Analytics API routes for attendance data.
 """
 
-from datetime import datetime, timedelta
+import asyncio
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from bson import ObjectId
@@ -58,6 +59,57 @@ async def _verify_teacher_class_access(
 # -------------------------------------------------------------------------
 
 
+async def _get_attendance_totals(db, subject_ids, start_date: date, end_date: date) -> dict:
+    totals = {"present": 0, "absent": 0, "late": 0, "total": 0}
+    if not subject_ids or end_date < start_date:
+        return totals
+    date_strs = [
+        (start_date + timedelta(days=offset)).isoformat()
+        for offset in range((end_date - start_date).days + 1)
+    ]
+    pipeline = [
+        {"$match": {"subjectId": {"$in": subject_ids}}},
+        {
+            "$project": {
+                "daily_entries": {
+                    "$cond": [
+                        {"$eq": [{"$type": "$daily"}, "object"]},
+                        {"$objectToArray": "$daily"},
+                        [],
+                    ]
+                }
+            }
+        },
+        {"$unwind": "$daily_entries"},
+        {"$match": {"daily_entries.k": {"$in": date_strs}}},
+        {
+            "$group": {
+                "_id": None,
+                "present": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.present"}, "$daily_entries.v.present", 0]}},
+                "absent": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.absent"}, "$daily_entries.v.absent", 0]}},
+                "late": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.late"}, "$daily_entries.v.late", 0]}},
+                "total": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.total"}, "$daily_entries.v.total", 0]}},
+            }
+        },
+    ]
+    result = await db.attendance_daily.aggregate(pipeline).to_list(length=1)
+    if not result or not isinstance(result[0], dict):
+        return totals
+    return {key: result[0].get(key) or 0 for key in totals}
+
+
+def _attendance_trend(current: dict, previous: dict) -> dict:
+    previous_total = previous.get("total") or 0
+    current_total = current.get("total") or 0
+    if previous_total <= 0 or current_total <= 0:
+        return {"trend": "unknown", "increase": None, "trendChange": None}
+    current_rate = (current.get("present") or 0) / current_total * 100 if current_total > 0 else 0
+    previous_rate = (previous.get("present") or 0) / previous_total * 100
+    trend_change = round(current_rate - previous_rate, 2)
+    trend = "up" if trend_change > 0 else "down" if trend_change < 0 else "neutral"
+    return {"trend": trend, "increase": trend_change > 0, "trendChange": trend_change}
+
+
 @router.get("/dashboard-stats")
 async def get_dashboard_stats(
     current_user: dict = Depends(get_current_user),
@@ -81,82 +133,63 @@ async def get_dashboard_stats(
             "attendanceRate": 0,
             "absent": 0,
             "late": 0,
-            "increase": True,
+            "trend": "unknown",
+            "increase": None,
+            "trendChange": None,
         }
 
     subject_ids = [s["_id"] for s in subjects]
 
     today = school_today()
-    today_str = today.isoformat()
+    yesterday = today - timedelta(days=1)
+    start_of_week = today - timedelta(days=today.weekday())
+    elapsed_week_days = (today - start_of_week).days
+    previous_week_start = start_of_week - timedelta(days=7)
+    previous_week_end = previous_week_start + timedelta(days=elapsed_week_days)
 
-    # 1. Try Fetching Today's Stats
-    pipeline_today = [
-        {"$match": {"subjectId": {"$in": subject_ids}}},
-        {"$project": {"todaydata": f"$daily.{today_str}"}},
-        {"$match": {"todaydata": {"$exists": True, "$ne": None}}},
-        {
-            "$group": {
-                "_id": None,
-                "present": {"$sum": "$todaydata.present"},
-                "absent": {"$sum": "$todaydata.absent"},
-                "late": {"$sum": "$todaydata.late"},
-                "total": {"$sum": "$todaydata.total"},
-            }
-        },
-    ]
+    (
+        today_totals,
+        yesterday_totals,
+        week_totals,
+        previous_week_totals,
+    ) = await asyncio.gather(
+        _get_attendance_totals(db, subject_ids, today, today),
+        _get_attendance_totals(db, subject_ids, yesterday, yesterday),
+        _get_attendance_totals(db, subject_ids, start_of_week, today),
+        _get_attendance_totals(
+            db, subject_ids, previous_week_start, previous_week_end
+        ),
+    )
 
-    today_result = await db.attendance_daily.aggregate(pipeline_today).to_list(length=1)
-
-    if today_result and today_result[0]["total"] > 0:
-        res = today_result[0]
-        rate = int((res["present"] / res["total"]) * 100)
+    if today_totals["total"] > 0:
         return {
             "timeframe": "today",
-            "attendanceRate": rate,
-            "absent": res["absent"],
-            "late": res["late"],
-            "increase": True,  # TODO: calculate against yesterday if needed
+            "attendanceRate": round(
+                today_totals["present"] / today_totals["total"] * 100
+            ),
+            "absent": today_totals["absent"],
+            "late": today_totals["late"],
+            **_attendance_trend(today_totals, yesterday_totals),
         }
 
-    # 2. Fallback to This Week
-    start_of_week_str = (today - timedelta(days=today.weekday())).isoformat()
-
-    pipeline_week = [
-        {"$match": {"subjectId": {"$in": subject_ids}}},
-        {"$project": {"dailyArray": {"$objectToArray": "$daily"}}},
-        {"$unwind": "$dailyArray"},
-        {"$match": {"dailyArray.k": {"$gte": start_of_week_str, "$lte": today_str}}},
-        {
-            "$group": {
-                "_id": None,
-                "present": {"$sum": "$dailyArray.v.present"},
-                "absent": {"$sum": "$dailyArray.v.absent"},
-                "late": {"$sum": "$dailyArray.v.late"},
-                "total": {"$sum": "$dailyArray.v.total"},
-            }
-        },
-    ]
-
-    week_result = await db.attendance_daily.aggregate(pipeline_week).to_list(length=1)
-
-    if week_result and week_result[0]["total"] > 0:
-        res = week_result[0]
-        rate = int((res["present"] / res["total"]) * 100)
+    if week_totals["total"] > 0:
         return {
             "timeframe": "week",
-            "attendanceRate": rate,
-            "absent": res["absent"],
-            "late": res["late"],
-            "increase": True,
+            "attendanceRate": round(
+                week_totals["present"] / week_totals["total"] * 100
+            ),
+            "absent": week_totals["absent"],
+            "late": week_totals["late"],
+            **_attendance_trend(week_totals, previous_week_totals),
         }
 
-    # No data for the week either
+    # No data for today or the current week either
     return {
         "timeframe": "today",
         "attendanceRate": 0,
         "absent": 0,
         "late": 0,
-        "increase": True,
+        **_attendance_trend(today_totals, yesterday_totals),
     }
 
 
