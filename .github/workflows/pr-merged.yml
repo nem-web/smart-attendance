@@ -1,40 +1,69 @@
 name: PR Merged Thank You
 
-# 🚀 Trigger only when a PR is closed
 on:
   pull_request_target:
     types: [closed]
 
-# 🚀 Grant write permission to post comments
 permissions:
+  contents: read
   pull-requests: write
   issues: write
 
 jobs:
   thank-contributor:
-    # ⚠️ CRITICAL: This ensures the job ONLY runs if the PR was actually merged
     if: github.event.pull_request.merged == true
     runs-on: ubuntu-latest
     steps:
-      - name: Post Thank You Comment
-        uses: actions/github-script@v7
+      - name: Close linked issues and thank contributor
+        uses: actions/github-script@v8
         with:
           script: |
-            const creator = context.payload.pull_request.user.login;
-            
+            const { owner, repo } = context.repo;
+            const pr = context.payload.pull_request;
+
+            // 1. Issues GitHub has linked to this PR
+            const data = await github.graphql(`
+              query($owner: String!, $repo: String!, $number: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $number) {
+                    closingIssuesReferences(first: 20) {
+                      nodes { number repository { nameWithOwner } }
+                    }
+                  }
+                }
+              }`, { owner, repo, number: pr.number });
+
+            const issues = new Set(
+              data.repository.pullRequest.closingIssuesReferences.nodes
+                .filter(i => i.repository.nameWithOwner === `${owner}/${repo}`)
+                .map(i => i.number)
+            );
+
+            // 2. Fallback: "Closes #12" etc. in the PR description
+            const text = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '');
+            const regex = /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b\s*:?\s*#(\d+)/gi;
+            for (const m of text.matchAll(regex)) issues.add(Number(m[1]));
+
+            // 3. Close them
+            for (const number of issues) {
+              try {
+                const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: number });
+                if (issue.pull_request || issue.state === 'closed') continue;
+                await github.rest.issues.update({
+                  owner, repo, issue_number: number,
+                  state: 'closed', state_reason: 'completed'
+                });
+              } catch (e) {
+                core.warning(`Could not close #${number}: ${e.message}`);
+              }
+            }
+
+            // 4. Thank the contributor
             await github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: `
-            ## ✅ Merged!
-            
-            Thank you, @${creator}, for your contribution! 🚀
-            Your changes are now part of the project.
-            
-            ---
-            ### 🔍 Looking for more?
-            If you're interested in contributing again, please check out our other open tasks:
-            👉 [**View Open Issues**](https://github.com/nem-web/smart-attendance/issues)
-            `
+              owner, repo, issue_number: pr.number,
+              body: [
+                '## ✅ Merged!',
+                `Thank you @${pr.user.login} for your contribution! 🚀`,
+                `👉 [View open issues](https://github.com/${owner}/${repo}/issues)`
+              ].join('\n\n')
             });
