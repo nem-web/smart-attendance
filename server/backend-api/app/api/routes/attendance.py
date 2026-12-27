@@ -24,6 +24,7 @@ from app.core.config import (
     ML_UNCERTAIN_THRESHOLD,
     RATE_LIMIT_ATTENDANCE_MARK,
 )
+from app.api.deps import get_current_teacher
 from app.db.mongo import db
 from app.services.attendance_daily import save_daily_summary
 from app.services.attendance import log_grouped_attendance
@@ -970,9 +971,14 @@ async def mark_attendance(request: Request, response: Response, payload: Dict):
 
 
 @router.post("/confirm")
-async def confirm_attendance(payload: AttendanceConfirm):
+async def confirm_attendance(
+    payload: AttendanceConfirm,
+    current_teacher: dict = Depends(get_current_teacher),
+):
     """
     Confirm attendance for students after manual review
+
+    Only a teacher of the subject can confirm, and only for enrolled students.
 
     payload:
     {
@@ -1029,6 +1035,24 @@ async def confirm_attendance(payload: AttendanceConfirm):
     if not subject:
         raise HTTPException(status_code=404, detail="Subject not found")
 
+    teacher_id = current_teacher["id"]
+    if teacher_id not in subject.get("professor_ids", []):
+        raise HTTPException(
+            status_code=403, detail="You do not have access to this subject"
+        )
+
+    enrolled = {str(s.get("student_id")) for s in subject.get("students", [])}
+    submitted = {str(oid) for oid in present_oids + absent_oids}
+    not_enrolled = sorted(submitted - enrolled)
+    if not_enrolled:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Students not enrolled in this subject: {', '.join(not_enrolled)}",
+        )
+
+    # Kept as a string: the attendance object is returned as JSON to teachers
+    confirmed_by = str(teacher_id)
+
     att_date = (selected_date or school_today()).isoformat()
     today = att_date
 
@@ -1068,7 +1092,8 @@ async def confirm_attendance(payload: AttendanceConfirm):
         ],
     )
 
-    # Recalculate percentages for updated students
+    # Recalculate percentages and record the teacher for all submitted students,
+    # also those already marked today (for example by QR), whose counters stay
     all_updated_oids = set(present_oids) | set(absent_oids)
     if all_updated_oids:
         # Refetch to get updated totals
@@ -1091,19 +1116,15 @@ async def confirm_attendance(payload: AttendanceConfirm):
                             {
                                 "$set": {
                                     "students.$.attendance.percentage": percentage,
+                                    "students.$.attendance.lastConfirmedBy": (
+                                        confirmed_by
+                                    ),
                                 }
                             },
                         )
                     )
             if bulk_ops:
                 await db.subjects.bulk_write(bulk_ops)
-
-    # --- Write daily attendance summary ---
-    teacher_id = (
-        subject["professor_ids"][0]
-        if subject and subject.get("professor_ids")
-        else None
-    )
 
     # --- Integration with Optimized Attendance Logs ---
     # Log the students who are marked PRESENT
@@ -1121,6 +1142,7 @@ async def confirm_attendance(payload: AttendanceConfirm):
                     "scanTime": current_time_iso,
                     "method": "Manual_or_Offline_Sync",
                     "isProxy": False,
+                    "markedBy": teacher_id,
                 }
             )
 
