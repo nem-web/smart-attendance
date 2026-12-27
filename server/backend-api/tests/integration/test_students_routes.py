@@ -27,9 +27,8 @@ async def test_get_current_student_profile(client: AsyncClient, auth_token):
     assert response.status_code == 200, f"Profile fetch failed: {response.text}"
     data = response.json()
 
-    # Extract student identifier from the profile response
-    student_id = data.get("_id") or data.get("id")
-    assert student_id is not None
+    # Profiles are looked up by user ID, not by the ID of the student document
+    student_id = data["userId"]
 
     # Verify retrieving by ID also works
     response = await client.get(f"/students/{student_id}/profile", headers=headers)
