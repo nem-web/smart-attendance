@@ -13,6 +13,8 @@ from app.api.deps import get_current_teacher
 from app.db.mongo import db
 from app.db.subjects_repo import get_subjects_by_ids
 from app.services.calendar_import_service import (
+    MAX_FILE_BYTES,
+    MAX_ROWS,
     ImportValidationError,
     build_preview,
     extract_rows,
@@ -42,12 +44,28 @@ class ConfirmImportRequest(BaseModel):
 
 
 async def _existing_dates(teacher_oid: Any) -> tuple[set[str], set[str]]:
-    holiday_docs = await db.holidays.find({"teacher_id": teacher_oid}).to_list(length=1000)
-    exam_docs = await db.exams.find({"teacher_id": teacher_oid}).to_list(length=1000)
+    holiday_docs = await db.holidays.find(
+        {"teacher_id": teacher_oid}, {"date": 1, "_id": 0}
+    ).to_list(length=None)
+    exam_docs = await db.exams.find(
+        {"teacher_id": teacher_oid}, {"date": 1, "_id": 0}
+    ).to_list(length=None)
     return (
         {d["date"] for d in holiday_docs if "date" in d},
         {d["date"] for d in exam_docs if "date" in d},
     )
+
+
+async def _existing_slots(teacher_id: str) -> list[dict[str, Any]]:
+    docs = await db["schedules"].find(
+        {"teacher_id": teacher_id}, {"weekly_schedule": 1, "_id": 0}
+    ).to_list(length=None)
+    slots: list[dict[str, Any]] = []
+    for doc in docs:
+        for s in doc.get("weekly_schedule", []) or []:
+            if s.get("day") and s.get("start_time") and s.get("end_time"):
+                slots.append(s)
+    return slots
 
 
 @router.post("/preview")
@@ -63,17 +81,24 @@ async def preview_calendar_import(
             detail="Teacher profile not found",
         )
 
-    content = await file.read()
+    content = await file.read(MAX_FILE_BYTES + 1)
+    if len(content) > MAX_FILE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"File exceeds maximum allowed size of {MAX_FILE_BYTES // (1024 * 1024)} MB.",
+        )
     try:
         rows = extract_rows(file.filename or "", content)
     except ImportValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
     existing_holidays, existing_exams = await _existing_dates(teacher.get("_id"))
+    existing_slots = await _existing_slots(str(teacher.get("userId")))
     return build_preview(
         rows,
         existing_holidays=existing_holidays,
         existing_exams=existing_exams,
+        existing_slots=existing_slots,
     )
 
 
@@ -88,6 +113,13 @@ async def confirm_calendar_import(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Teacher profile not found",
+        )
+
+    total_rows = len(payload.timetable) + len(payload.holidays) + len(payload.exams)
+    if total_rows > MAX_ROWS:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Import exceeds maximum limit of {MAX_ROWS} rows.",
         )
 
     teacher_oid = teacher.get("_id")
@@ -110,10 +142,12 @@ async def confirm_calendar_import(
         raw_rows.append({"type": "exam", "date": item.date, "name": item.name})
 
     existing_holidays, existing_exams = await _existing_dates(teacher_oid)
+    existing_slots = await _existing_slots(teacher_id)
     preview = build_preview(
         raw_rows,
         existing_holidays=existing_holidays,
         existing_exams=existing_exams,
+        existing_slots=existing_slots,
     )
     if not preview["summary"]["can_confirm"]:
         raise HTTPException(

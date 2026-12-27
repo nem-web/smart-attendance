@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import re
-from datetime import date
+from datetime import date, time
 from typing import Any, Literal
 
 from openpyxl import load_workbook
@@ -35,6 +35,8 @@ class ImportValidationError(ValueError):
 
 
 def _clean(value: Any) -> str:
+    if isinstance(value, time):
+        return value.strftime("%H:%M")
     return str(value).strip() if value is not None else ""
 
 
@@ -109,49 +111,49 @@ def _parse_xlsx_rows(content: bytes) -> list[dict[str, str]]:
 
 
 def _parse_pdf_rows(content: bytes) -> list[dict[str, str]]:
+    rows: list[dict[str, str]] = []
     try:
         reader = PdfReader(io.BytesIO(content))
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise ImportValidationError(f"PDF exceeds maximum limit of {MAX_PDF_PAGES} pages.")
+
+        for page in reader.pages:
+            text = page.extract_text() or ""
+            for line in text.splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                parts = [p.strip() for p in line.split("|")]
+                kind = parts[0].lower() if parts else ""
+                if len(parts) < 3 and kind not in ("timetable", "holiday", "exam"):
+                    continue
+                if kind in ("type", "record_type"):
+                    continue
+                if len(rows) >= MAX_ROWS:
+                    raise ImportValidationError(f"Import exceeds maximum limit of {MAX_ROWS} rows.")
+
+                if kind == "timetable":
+                    rows.append({
+                        "type": "timetable",
+                        "day": parts[1] if len(parts) > 1 else "",
+                        "start_time": parts[2] if len(parts) > 2 else "",
+                        "end_time": parts[3] if len(parts) > 3 else "",
+                        "subject": parts[4] if len(parts) > 4 else "",
+                        "room": parts[5] if len(parts) > 5 else "",
+                        "subject_id": parts[6] if len(parts) > 6 else "",
+                    })
+                elif kind in ("holiday", "exam"):
+                    rows.append({
+                        "type": kind,
+                        "date": parts[1] if len(parts) > 1 else "",
+                        "name": parts[2] if len(parts) > 2 else "",
+                    })
+                else:
+                    rows.append({"type": kind, "raw": line})
+    except ImportValidationError:
+        raise
     except Exception as exc:
         raise ImportValidationError("Malformed or unreadable PDF file.") from exc
-
-    if len(reader.pages) > MAX_PDF_PAGES:
-        raise ImportValidationError(f"PDF exceeds maximum limit of {MAX_PDF_PAGES} pages.")
-
-    rows: list[dict[str, str]] = []
-    for page in reader.pages:
-        text = page.extract_text() or ""
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            sep = "|" if "|" in line else ","
-            parts = [p.strip() for p in line.split(sep)]
-            if len(parts) < 3:
-                continue
-            kind = parts[0].lower()
-            if kind in ("type", "record_type"):
-                continue
-            if len(rows) >= MAX_ROWS:
-                raise ImportValidationError(f"Import exceeds maximum limit of {MAX_ROWS} rows.")
-
-            if kind == "timetable":
-                rows.append({
-                    "type": "timetable",
-                    "day": parts[1] if len(parts) > 1 else "",
-                    "start_time": parts[2] if len(parts) > 2 else "",
-                    "end_time": parts[3] if len(parts) > 3 else "",
-                    "subject": parts[4] if len(parts) > 4 else "",
-                    "room": parts[5] if len(parts) > 5 else "",
-                    "subject_id": parts[6] if len(parts) > 6 else "",
-                })
-            elif kind in ("holiday", "exam"):
-                rows.append({
-                    "type": kind,
-                    "date": parts[1] if len(parts) > 1 else "",
-                    "name": parts[2] if len(parts) > 2 else "",
-                })
-            else:
-                rows.append({"type": kind, "raw": line})
     return rows
 
 
@@ -178,6 +180,7 @@ def build_preview(
     rows: list[dict[str, str]],
     existing_holidays: set[str] | None = None,
     existing_exams: set[str] | None = None,
+    existing_slots: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Validate extracted rows and return categorized preview + errors/conflicts."""
     existing_holidays = existing_holidays or set()
@@ -190,7 +193,13 @@ def build_preview(
 
     seen_holidays: set[str] = set()
     seen_exams: set[str] = set()
-    seen_slots: set[tuple[str, str, str, str]] = set()
+    seen_intervals: list[tuple[str, str, str]] = []
+    for es in existing_slots or []:
+        ed = _normalize_day(str(es.get("day", "")))
+        est = str(es.get("start_time", "")).strip()
+        eet = str(es.get("end_time", "")).strip()
+        if ed and TIME_PATTERN.fullmatch(est) and TIME_PATTERN.fullmatch(eet):
+            seen_intervals.append((ed, est, eet))
 
     for idx, row in enumerate(rows, start=1):
         kind = (row.get("type") or row.get("record_type") or "").strip().lower()
@@ -212,17 +221,21 @@ def build_preview(
                 row_errors.append(f"Invalid end_time '{end_time}' (use HH:MM).")
             if TIME_PATTERN.fullmatch(start_time) and TIME_PATTERN.fullmatch(end_time) and end_time <= start_time:
                 row_errors.append("end_time must be after start_time.")
-            if not subject and not subject_id:
-                row_errors.append("Missing subject or subject_id.")
+            if not subject_id:
+                row_errors.append("Missing subject_id (required before confirmation).")
 
-            slot_key = (day or "", start_time, end_time, (subject_id or subject).lower())
-            if not row_errors and slot_key in seen_slots:
-                row_errors.append("Duplicate timetable slot in uploaded file.")
+            if not row_errors and day:
+                for sd, sst, set_ in seen_intervals:
+                    if sd == day and start_time < set_ and sst < end_time:
+                        row_errors.append(
+                            f"Timetable slot {day} {start_time}-{end_time} overlaps with {sst}-{set_}."
+                        )
+                        break
 
             if row_errors:
                 errors.append({"row": idx, "type": "timetable", "errors": row_errors})
             else:
-                seen_slots.add(slot_key)
+                seen_intervals.append((day, start_time, end_time))
                 timetable.append({
                     "row": idx, "day": day, "start_time": start_time,
                     "end_time": end_time, "subject": subject or None,

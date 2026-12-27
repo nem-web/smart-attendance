@@ -35,15 +35,16 @@ def _make_cursor(docs):
 
 def test_preview_valid_csv(client):
     csv_bytes = (
-        "type,day,start_time,end_time,subject,room,date,name\n"
-        "timetable,Mon,09:00,10:00,Maths,R101,,\n"
-        "holiday,,,,,,2026-01-26,Republic Day\n"
-        "exam,,,,,,2026-03-15,Maths Final\n"
+        "type,day,start_time,end_time,subject,subject_id,room,date,name\n"
+        "timetable,Mon,09:00,10:00,Maths,sub-1,R101,,\n"
+        "holiday,,,,,,,2026-01-26,Republic Day\n"
+        "exam,,,,,,,2026-03-15,Maths Final\n"
     ).encode("utf-8")
 
     with patch("app.api.routes.calendar_import.db") as mock_db:
         mock_db.holidays.find.return_value = _make_cursor([])
         mock_db.exams.find.return_value = _make_cursor([])
+        mock_db.__getitem__.return_value.find.return_value = _make_cursor([])
 
         res = client.post(
             "/api/schedule/import/preview",
@@ -69,6 +70,7 @@ def test_preview_valid_xlsx(client):
     with patch("app.api.routes.calendar_import.db") as mock_db:
         mock_db.holidays.find.return_value = _make_cursor([])
         mock_db.exams.find.return_value = _make_cursor([])
+        mock_db.__getitem__.return_value.find.return_value = _make_cursor([])
 
         res = client.post(
             "/api/schedule/import/preview",
@@ -104,6 +106,7 @@ def test_preview_detects_holiday_exam_overlap(client):
     with patch("app.api.routes.calendar_import.db") as mock_db:
         mock_db.holidays.find.return_value = _make_cursor([])
         mock_db.exams.find.return_value = _make_cursor([])
+        mock_db.__getitem__.return_value.find.return_value = _make_cursor([])
 
         res = client.post(
             "/api/schedule/import/preview",
@@ -126,6 +129,7 @@ def test_confirm_persists_valid_records(client):
     with patch("app.api.routes.calendar_import.db") as mock_db:
         mock_db.holidays.find.return_value = _make_cursor([])
         mock_db.exams.find.return_value = _make_cursor([])
+        mock_db.__getitem__.return_value.find.return_value = _make_cursor([])
         mock_db.holidays.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
         mock_db.exams.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
 
@@ -146,6 +150,7 @@ def test_confirm_rolls_back_on_partial_failure(client):
     with patch("app.api.routes.calendar_import.db") as mock_db:
         mock_db.holidays.find.return_value = _make_cursor([])
         mock_db.exams.find.return_value = _make_cursor([])
+        mock_db.__getitem__.return_value.find.return_value = _make_cursor([])
         mock_db.holidays.insert_one = AsyncMock(
             return_value=MagicMock(inserted_id=inserted_holiday_id)
         )
