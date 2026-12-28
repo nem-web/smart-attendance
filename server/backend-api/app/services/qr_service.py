@@ -16,6 +16,8 @@ from datetime import datetime, timezone
 from bson import ObjectId
 from bson.errors import InvalidId
 from fastapi import HTTPException, status
+from pymongo import ASCENDING
+from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.db.mongo import db
 from app.db.nonce_store import consume_nonce
@@ -30,6 +32,17 @@ logger = logging.getLogger(__name__)
 # MongoDB collections
 attendance_col = db["attendance"]
 qr_attendance_col = db["qr_attendance"]  # dedicated collection for QR-based records
+
+async def ensure_qr_attendance_indexes():
+    await qr_attendance_col.create_index(
+        [
+            ("student_id", ASCENDING),
+            ("course_id", ASCENDING),
+            ("date", ASCENDING),
+        ],
+        unique=True,
+        name="unique_qr_attendance_student_course_date",
+    )
 
 
 # ── Generation ──────────────────────────────────────────────────
@@ -71,7 +84,7 @@ async def generate_qr_for_course(course_id: str, teacher_id: str) -> str:
             detail="You are not the teacher of this course",
         )
 
-    token = create_qr_token(course_id)
+    token = create_qr_token(str(course_oid))
     logger.info("QR token generated — course=%s teacher=%s", course_id, teacher_id)
     return token
 
@@ -148,6 +161,13 @@ async def validate_qr_and_mark(
     # ── Step 4: Duplicate attendance guard ──────────────────────
     # Check this BEFORE consuming the nonce so that a valid QR token
     # is not burned when the student already has attendance today.
+    try:
+        course_id = str(ObjectId(course_id))
+    except (InvalidId, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid course_id in QR token",
+        )
     today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     existing = await qr_attendance_col.find_one(
         {
@@ -162,10 +182,21 @@ async def validate_qr_and_mark(
             detail="Attendance already marked for this course today",
         )
 
+
+
     # ── Step 5: Replay protection (nonce) ───────────────────────
     # `consume_nonce` is atomic: it returns True only the first time
     # this nonce is seen.  Consumed AFTER the duplicate check so we
     # don't burn a valid token unnecessarily.
+    try:
+        await ensure_qr_attendance_indexes()
+    except PyMongoError as exc:
+        logger.exception("Failed to ensure QR attendance unique index")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="QR attendance temporarily unavailable",
+        ) from exc
+
     nonce_is_fresh = await consume_nonce(nonce)
     if not nonce_is_fresh:
         raise HTTPException(
@@ -202,7 +233,16 @@ async def validate_qr_and_mark(
     if location:
         record["location"] = location
 
-    result = await qr_attendance_col.insert_one(record)
+
+
+    try:
+        result = await qr_attendance_col.insert_one(record)
+    except DuplicateKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Attendance already marked for this course today",
+        ) from exc
+
     record["_id"] = str(result.inserted_id)
 
     logger.info(
