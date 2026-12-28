@@ -1,9 +1,23 @@
+
 import React from "react";
-import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import {
+  describe,
+  it,
+  expect,
+  vi,
+  beforeEach,
+  afterEach,
+} from "vitest";
+import {
+  render,
+  screen,
+  fireEvent,
+  waitFor,
+} from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import Settings from "../Settings";
 import { ThemeProvider } from "../../theme/ThemeContext";
+import { updateOfflineSession } from "../../utils/offlineStorage";
+import Settings from "../Settings";
 
 vi.mock("../../api/settings", () => ({
   getSettings: vi.fn(),
@@ -14,12 +28,16 @@ vi.mock("../../api/settings", () => ({
 }));
 
 vi.mock("../../api/auth", () => ({
-  logout: vi.fn(),
+  logout: vi.fn().mockRejectedValue(new Error("offline")),
+}));
+
+vi.mock("../../utils/offlineStorage", () => ({
+  updateOfflineSession: vi.fn(),
 }));
 
 import { getSettings } from "../../api/settings";
 
-describe("Settings Credits tab", () => {
+describe("Settings", () => {
   beforeEach(() => {
     getSettings.mockResolvedValue({
       name: "Test User",
@@ -39,6 +57,7 @@ describe("Settings Credits tab", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+    localStorage.clear();
   });
 
   it("does not display the inert Send Thanks button", async () => {
@@ -54,10 +73,14 @@ describe("Settings Credits tab", () => {
       expect(getSettings).toHaveBeenCalled();
     });
 
-    fireEvent.click(screen.getAllByRole("button", { name: "Credits" })[0]);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Credits" })[0],
+    );
 
     await waitFor(() => {
-      expect(screen.queryByText("settings.credits.send_thanks")).not.toBeInTheDocument();
+      expect(
+        screen.queryByText("settings.credits.send_thanks"),
+      ).not.toBeInTheDocument();
     });
 
     expect(
@@ -65,5 +88,37 @@ describe("Settings Credits tab", () => {
         name: "settings.credits.send_thanks",
       }),
     ).not.toBeInTheDocument();
+  });
+
+  it("ends the offline session after the token is removed", async () => {
+    localStorage.setItem("token", "token");
+
+    let tokenAtUpdate;
+
+    updateOfflineSession.mockImplementation(() => {
+      tokenAtUpdate = localStorage.getItem("token");
+    });
+
+    render(
+      <MemoryRouter>
+        <ThemeProvider>
+          <Settings />
+        </ThemeProvider>
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(
+      (await screen.findAllByRole("button", { name: /logout/i }))[0],
+    );
+
+    fireEvent.click(
+      screen.getAllByRole("button", { name: /logout/i }).at(-1),
+    );
+
+    await waitFor(() => {
+      expect(updateOfflineSession).toHaveBeenCalledTimes(1);
+    });
+
+    expect(tokenAtUpdate).toBeNull();
   });
 });

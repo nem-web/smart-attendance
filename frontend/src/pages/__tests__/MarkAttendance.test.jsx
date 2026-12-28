@@ -29,6 +29,7 @@ vi.mock('../../api/teacher', () => ({
 vi.mock('../../utils/offlineStorage', () => ({
     saveOfflineAttendance: vi.fn(),
     getOfflineAttendanceCount: vi.fn().mockResolvedValue(0),
+    updateOfflineSession: vi.fn(),
 }));
 
 // Mock toast notifications
@@ -65,6 +66,8 @@ vi.mock('../../socket', () => ({
 
 import api from '../../api/axiosClient';
 import toast from 'react-hot-toast';
+import socket from '../../socket';
+import { fetchMySubjects } from '../../api/teacher';
 import { saveOfflineAttendance } from '../../utils/offlineStorage';
 
 describe('MarkAttendance Component', () => {
@@ -140,6 +143,34 @@ describe('MarkAttendance Component', () => {
             );
         });
         expect(api.post).not.toHaveBeenCalled();
+    });
+
+    it('goes back to today when the date is cleared', async () => {
+        renderComponent();
+        const input = await screen.findByDisplayValue(/^\d{4}-\d{2}-\d{2}$/);
+        const today = input.value;
+
+        fireEvent.change(input, { target: { value: '2026-01-05' } });
+        fireEvent.change(input, { target: { value: '' } });
+
+        expect(input).toHaveValue(today);
+    });
+
+    it.each([true, false])('opens a subject when socket.connected is %s', async (connected) => {
+        socket.connected = connected;
+        localStorage.setItem('token', 'token');
+        fetchMySubjects.mockResolvedValueOnce([{ _id: 'subject-1', name: 'Maths', code: 'M1' }]);
+        renderComponent();
+
+        fireEvent.change(await screen.findByRole('combobox'), {
+            target: { value: 'subject-1' },
+        });
+
+        await waitFor(() =>
+            expect(socket.on).toHaveBeenCalledWith('match_update', expect.any(Function))
+        );
+        expect(socket.connect).toHaveBeenCalledTimes(connected ? 0 : 1);
+        socket.connected = false;
     });
 
     it('shows a success notification after successful submission', async () => {

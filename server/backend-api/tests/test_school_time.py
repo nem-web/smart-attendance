@@ -139,9 +139,7 @@ async def test_dashboard_reads_the_school_date_and_week():
     assert yesterday[3] == {"$match": {"daily_entries.k": {"$in": ["2026-01-04"]}}}
     # Monday at the school starts a new week, although it is still Sunday in UTC
     assert week[3] == {"$match": {"daily_entries.k": {"$in": [SCHOOL_DATE]}}}
-    assert previous_week[3] == {
-        "$match": {"daily_entries.k": {"$in": ["2025-12-29"]}}
-    }
+    assert previous_week[3] == {"$match": {"daily_entries.k": {"$in": ["2025-12-29"]}}}
 
 
 @pytest.mark.asyncio

@@ -57,9 +57,11 @@ async def _existing_dates(teacher_oid: Any) -> tuple[set[str], set[str]]:
 
 
 async def _existing_slots(teacher_id: str) -> list[dict[str, Any]]:
-    docs = await db["schedules"].find(
-        {"teacher_id": teacher_id}, {"weekly_schedule": 1, "_id": 0}
-    ).to_list(length=None)
+    docs = (
+        await db["schedules"]
+        .find({"teacher_id": teacher_id}, {"weekly_schedule": 1, "_id": 0})
+        .to_list(length=None)
+    )
     slots: list[dict[str, Any]] = []
     for doc in docs:
         for s in doc.get("weekly_schedule", []) or []:
@@ -85,12 +87,17 @@ async def preview_calendar_import(
     if len(content) > MAX_FILE_BYTES:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"File exceeds maximum allowed size of {MAX_FILE_BYTES // (1024 * 1024)} MB.",
+            detail=(
+                "File exceeds maximum allowed size of "
+                f"{MAX_FILE_BYTES // (1024 * 1024)} MB."
+            ),
         )
     try:
         rows = extract_rows(file.filename or "", content)
     except ImportValidationError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+        ) from exc
 
     existing_holidays, existing_exams = await _existing_dates(teacher.get("_id"))
     existing_slots = await _existing_slots(str(teacher.get("userId")))
@@ -107,7 +114,10 @@ async def confirm_calendar_import(
     payload: ConfirmImportRequest,
     current: dict = Depends(get_current_teacher),
 ):
-    """Validate and persist confirmed timetable, holiday, and exam-day records with rollback."""
+    """Validate and persist confirmed timetable, holiday, and exam-day records.
+
+    Changes are rolled back on failure.
+    """
     teacher = current.get("teacher")
     if not teacher:
         raise HTTPException(
@@ -127,15 +137,17 @@ async def confirm_calendar_import(
 
     raw_rows: list[dict[str, str]] = []
     for item in payload.timetable:
-        raw_rows.append({
-            "type": "timetable",
-            "day": item.day,
-            "start_time": item.start_time,
-            "end_time": item.end_time,
-            "subject": item.subject or "",
-            "subject_id": item.subject_id or "",
-            "room": item.room or "",
-        })
+        raw_rows.append(
+            {
+                "type": "timetable",
+                "day": item.day,
+                "start_time": item.start_time,
+                "end_time": item.end_time,
+                "subject": item.subject or "",
+                "subject_id": item.subject_id or "",
+                "room": item.room or "",
+            }
+        )
     for item in payload.holidays:
         raw_rows.append({"type": "holiday", "date": item.date, "name": item.name})
     for item in payload.exams:
@@ -152,7 +164,10 @@ async def confirm_calendar_import(
     if not preview["summary"]["can_confirm"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail={"message": "Import validation failed.", "errors": preview["errors"]},
+            detail={
+                "message": "Import validation failed.",
+                "errors": preview["errors"],
+            },
         )
 
     inserted_holiday_ids: list[Any] = []
@@ -184,7 +199,10 @@ async def confirm_calendar_import(
             if not subject_id:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Each timetable slot must include a valid subject_id before confirming.",
+                    detail=(
+                        "Each timetable slot must include a valid subject_id "
+                        "before confirming."
+                    ),
                 )
 
             schedule_doc = await db["schedules"].find_one(

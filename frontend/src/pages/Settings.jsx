@@ -30,6 +30,7 @@ import {
   sendLowAttendanceNotice,
 } from "../api/settings";
 import { logout as apiLogout } from "../api/auth";
+import { updateOfflineSession } from "../utils/offlineStorage";
 import AddSubjectModal from "../components/AddSubjectModal";
 import { useTranslation } from "react-i18next";
 import toast from "react-hot-toast";
@@ -194,6 +195,7 @@ export default function Settings() {
       localStorage.removeItem("token");
       localStorage.removeItem("user");
       localStorage.removeItem("refresh_token");
+      updateOfflineSession();
       setShowLogoutConfirm(false);
       toast.success(t('settings.logout_success'));
       navigate("/login");

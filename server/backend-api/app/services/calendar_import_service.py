@@ -23,11 +23,20 @@ TIME_PATTERN = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$", re.ASCII)
 RecordKind = Literal["timetable", "holiday", "exam"]
 
 DAY_ALIASES = {d.lower(): d for d in CANONICAL_DAYS}
-DAY_ALIASES.update({
-    "mon": "Monday", "tue": "Tuesday", "tues": "Tuesday",
-    "wed": "Wednesday", "thu": "Thursday", "thur": "Thursday",
-    "thurs": "Thursday", "fri": "Friday", "sat": "Saturday", "sun": "Sunday",
-})
+DAY_ALIASES.update(
+    {
+        "mon": "Monday",
+        "tue": "Tuesday",
+        "tues": "Tuesday",
+        "wed": "Wednesday",
+        "thu": "Thursday",
+        "thur": "Thursday",
+        "thurs": "Thursday",
+        "fri": "Friday",
+        "sat": "Saturday",
+        "sun": "Sunday",
+    }
+)
 
 
 class ImportValidationError(ValueError):
@@ -67,8 +76,12 @@ def _parse_csv_rows(content: bytes) -> list[dict[str, str]]:
     rows: list[dict[str, str]] = []
     for row in reader:
         if len(rows) >= MAX_ROWS:
-            raise ImportValidationError(f"Import exceeds maximum limit of {MAX_ROWS} rows.")
-        normalized = {_clean(k).lower(): _clean(v) for k, v in row.items() if k is not None}
+            raise ImportValidationError(
+                f"Import exceeds maximum limit of {MAX_ROWS} rows."
+            )
+        normalized = {
+            _clean(k).lower(): _clean(v) for k, v in row.items() if k is not None
+        }
         if any(normalized.values()):
             rows.append(normalized)
     return rows
@@ -97,7 +110,9 @@ def _parse_xlsx_rows(content: bytes) -> list[dict[str, str]]:
         rows: list[dict[str, str]] = []
         for raw_row in row_iter:
             if len(rows) >= MAX_ROWS:
-                raise ImportValidationError(f"Import exceeds maximum limit of {MAX_ROWS} rows.")
+                raise ImportValidationError(
+                    f"Import exceeds maximum limit of {MAX_ROWS} rows."
+                )
             entry = {
                 headers[i]: _clean(raw_row[i] if i < len(raw_row) else "")
                 for i in range(len(headers))
@@ -115,7 +130,9 @@ def _parse_pdf_rows(content: bytes) -> list[dict[str, str]]:
     try:
         reader = PdfReader(io.BytesIO(content))
         if len(reader.pages) > MAX_PDF_PAGES:
-            raise ImportValidationError(f"PDF exceeds maximum limit of {MAX_PDF_PAGES} pages.")
+            raise ImportValidationError(
+                f"PDF exceeds maximum limit of {MAX_PDF_PAGES} pages."
+            )
 
         for page in reader.pages:
             text = page.extract_text() or ""
@@ -130,24 +147,30 @@ def _parse_pdf_rows(content: bytes) -> list[dict[str, str]]:
                 if kind in ("type", "record_type"):
                     continue
                 if len(rows) >= MAX_ROWS:
-                    raise ImportValidationError(f"Import exceeds maximum limit of {MAX_ROWS} rows.")
+                    raise ImportValidationError(
+                        f"Import exceeds maximum limit of {MAX_ROWS} rows."
+                    )
 
                 if kind == "timetable":
-                    rows.append({
-                        "type": "timetable",
-                        "day": parts[1] if len(parts) > 1 else "",
-                        "start_time": parts[2] if len(parts) > 2 else "",
-                        "end_time": parts[3] if len(parts) > 3 else "",
-                        "subject": parts[4] if len(parts) > 4 else "",
-                        "room": parts[5] if len(parts) > 5 else "",
-                        "subject_id": parts[6] if len(parts) > 6 else "",
-                    })
+                    rows.append(
+                        {
+                            "type": "timetable",
+                            "day": parts[1] if len(parts) > 1 else "",
+                            "start_time": parts[2] if len(parts) > 2 else "",
+                            "end_time": parts[3] if len(parts) > 3 else "",
+                            "subject": parts[4] if len(parts) > 4 else "",
+                            "room": parts[5] if len(parts) > 5 else "",
+                            "subject_id": parts[6] if len(parts) > 6 else "",
+                        }
+                    )
                 elif kind in ("holiday", "exam"):
-                    rows.append({
-                        "type": kind,
-                        "date": parts[1] if len(parts) > 1 else "",
-                        "name": parts[2] if len(parts) > 2 else "",
-                    })
+                    rows.append(
+                        {
+                            "type": kind,
+                            "date": parts[1] if len(parts) > 1 else "",
+                            "name": parts[2] if len(parts) > 2 else "",
+                        }
+                    )
                 else:
                     rows.append({"type": kind, "raw": line})
     except ImportValidationError:
@@ -162,12 +185,17 @@ def extract_rows(filename: str, content: bytes) -> list[dict[str, str]]:
     if not content:
         raise ImportValidationError("Uploaded file is empty.")
     if len(content) > MAX_FILE_BYTES:
-        raise ImportValidationError(f"File exceeds maximum allowed size of {MAX_FILE_BYTES // (1024 * 1024)} MB.")
+        raise ImportValidationError(
+            "File exceeds maximum allowed size of "
+            f"{MAX_FILE_BYTES // (1024 * 1024)} MB."
+        )
 
     lower_name = (filename or "").lower()
     ext = "." + lower_name.rsplit(".", 1)[-1] if "." in lower_name else ""
     if ext not in ALLOWED_EXTENSIONS:
-        raise ImportValidationError("Unsupported file type. Allowed: .csv, .xlsx, .pdf.")
+        raise ImportValidationError(
+            "Unsupported file type. Allowed: .csv, .xlsx, .pdf."
+        )
 
     if ext == ".csv":
         return _parse_csv_rows(content)
@@ -219,7 +247,11 @@ def build_preview(
                 row_errors.append(f"Invalid start_time '{start_time}' (use HH:MM).")
             if not TIME_PATTERN.fullmatch(end_time):
                 row_errors.append(f"Invalid end_time '{end_time}' (use HH:MM).")
-            if TIME_PATTERN.fullmatch(start_time) and TIME_PATTERN.fullmatch(end_time) and end_time <= start_time:
+            if (
+                TIME_PATTERN.fullmatch(start_time)
+                and TIME_PATTERN.fullmatch(end_time)
+                and end_time <= start_time
+            ):
                 row_errors.append("end_time must be after start_time.")
             if not subject_id:
                 row_errors.append("Missing subject_id (required before confirmation).")
@@ -228,7 +260,8 @@ def build_preview(
                 for sd, sst, set_ in seen_intervals:
                     if sd == day and start_time < set_ and sst < end_time:
                         row_errors.append(
-                            f"Timetable slot {day} {start_time}-{end_time} overlaps with {sst}-{set_}."
+                            f"Timetable slot {day} {start_time}-{end_time} "
+                            f"overlaps with {sst}-{set_}."
                         )
                         break
 
@@ -236,18 +269,26 @@ def build_preview(
                 errors.append({"row": idx, "type": "timetable", "errors": row_errors})
             else:
                 seen_intervals.append((day, start_time, end_time))
-                timetable.append({
-                    "row": idx, "day": day, "start_time": start_time,
-                    "end_time": end_time, "subject": subject or None,
-                    "subject_id": subject_id or None, "room": room,
-                })
+                timetable.append(
+                    {
+                        "row": idx,
+                        "day": day,
+                        "start_time": start_time,
+                        "end_time": end_time,
+                        "subject": subject or None,
+                        "subject_id": subject_id or None,
+                        "room": room,
+                    }
+                )
 
         elif kind in ("holiday", "exam"):
             iso_date = _parse_iso_date(row.get("date", ""))
             name = row.get("name", "").strip()
 
             if not iso_date:
-                row_errors.append(f"Invalid date '{row.get('date', '')}' (use YYYY-MM-DD).")
+                row_errors.append(
+                    f"Invalid date '{row.get('date', '')}' (use YYYY-MM-DD)."
+                )
             if not name:
                 row_errors.append("Missing name.")
 
@@ -273,21 +314,30 @@ def build_preview(
                 exams.append({"row": idx, "date": iso_date, "name": name})
 
         else:
-            errors.append({
-                "row": idx,
-                "type": kind or "unknown",
-                "errors": [f"Unknown record type '{kind}'. Expected timetable, holiday, or exam."],
-            })
+            errors.append(
+                {
+                    "row": idx,
+                    "type": kind or "unknown",
+                    "errors": [
+                        f"Unknown record type '{kind}'. "
+                        "Expected timetable, holiday, or exam."
+                    ],
+                }
+            )
 
     all_holiday_dates = existing_holidays | seen_holidays
     all_exam_dates = existing_exams | seen_exams
     for overlap in sorted(all_holiday_dates & all_exam_dates):
         if overlap in seen_holidays or overlap in seen_exams:
-            errors.append({
-                "row": None,
-                "type": "overlap",
-                "errors": [f"Date {overlap} overlaps between a holiday and an exam day."],
-            })
+            errors.append(
+                {
+                    "row": None,
+                    "type": "overlap",
+                    "errors": [
+                        f"Date {overlap} overlaps between a holiday and an exam day."
+                    ],
+                }
+            )
 
     return {
         "timetable": timetable,
@@ -299,6 +349,7 @@ def build_preview(
             "holiday_count": len(holidays),
             "exam_count": len(exams),
             "error_count": len(errors),
-            "can_confirm": len(errors) == 0 and (len(timetable) + len(holidays) + len(exams)) > 0,
+            "can_confirm": len(errors) == 0
+            and (len(timetable) + len(holidays) + len(exams)) > 0,
         },
     }

@@ -179,21 +179,14 @@ The `ml_client.py` module provides HTTP client for ML service communication:
 from app.services.ml_client import ml_client
 
 # Encode single face
-result = await ml_client.encode_face(
-    image_base64=base64_image,
-    validate_single=True
-)
+result = await ml_client.encode_face(image_base64=base64_image, validate_single=True)
 
 # Detect multiple faces
-result = await ml_client.detect_faces(
-    image_base64=base64_image,
-    num_jitters=3
-)
+result = await ml_client.detect_faces(image_base64=base64_image, num_jitters=3)
 
 # Batch match faces
 result = await ml_client.batch_match(
-    detected_faces=[{"embedding": [...]}],
-    candidate_embeddings=[...]
+    detected_faces=[{"embedding": [...]}], candidate_embeddings=[...]
 )
 ```
 

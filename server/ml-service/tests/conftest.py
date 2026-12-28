@@ -2,6 +2,8 @@ import sys
 import os
 from unittest.mock import Mock
 
+import pytest
+
 # Explicit test-only credential for application initialization.
 os.environ["ML_API_KEY"] = "test-only-ml-api-key-not-for-production"
 
@@ -63,3 +65,9 @@ if "mediapipe" not in sys.modules:
     sys.modules["mediapipe.tasks.python.vision"] = sys.modules[
         "mediapipe"
     ].tasks.python.vision
+
+
+@pytest.fixture(autouse=True)
+def skip_model_check(monkeypatch):
+    """MediaPipe is mocked, so the model file is not needed."""
+    monkeypatch.setattr("app.ml.face_detector._check_model_exists", lambda: None)

@@ -106,6 +106,9 @@ def create_refresh_token(user_id: str, session_id: str = None):
     payload = {
         "user_id": user_id,
         "type": "refresh",
+        # Two tokens made in the same second must differ, or a revoked token
+        # would match the new one
+        "jti": str(uuid.uuid4()),
         "iat": datetime.now(timezone.utc),
         "exp": datetime.now(timezone.utc) + timedelta(days=REFRESH_TOKEN_EXPIRE_DAYS),
     }

@@ -1,5 +1,4 @@
 import base64
-import base64
 import logging
 import time
 from typing import Dict
@@ -105,7 +104,8 @@ async def websocket_endpoint(
     try:
         while True:
             # 2. Receive JSON command
-            # Expected format: {"command": "process_frame", "image": "base64...", "subject_id": "..."}
+            # Expected format:
+            # {"command": "process_frame", "image": "base64...", "subject_id": "..."}
             data = await websocket.receive_json()
             command = data.get("command")
 
@@ -119,9 +119,7 @@ async def websocket_endpoint(
                 if current_time - last_process_time < min_process_interval:
                     # Drop frame if sending too fast
                     # Send completion so client clears in-flight flag
-                    await websocket.send_json(
-                        {"type": "complete", "status": "ignored"}
-                    )
+                    await websocket.send_json({"type": "complete", "status": "ignored"})
                     continue
                 last_process_time = current_time
 
@@ -204,7 +202,8 @@ async def websocket_endpoint(
                         "professor_ids", []
                     ):
                         logger.warning(
-                            f"Subject mismatch for user {user_id}. Subject: {subject_id}"
+                            f"Subject mismatch for user {user_id}. "
+                            f"Subject: {subject_id}"
                         )
                         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                         return

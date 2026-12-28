@@ -3,7 +3,7 @@ from typing import List, Optional
 from pydantic import BaseModel
 from uuid import uuid4
 import re
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import field_validator, model_validator
 from app.services.schedule_service import CANONICAL_DAYS
 
 from app.api.deps import get_current_teacher
@@ -14,6 +14,7 @@ from app.utils.school_time import school_today
 
 router = APIRouter(prefix="/schedule", tags=["schedule"])
 TIME_PATTERN = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$", re.ASCII)
+
 
 # Response Models
 class ClassPeriod(BaseModel):
@@ -38,6 +39,7 @@ class AddSlotRequest(BaseModel):
     end_time: str
     room: Optional[str] = None
     slot: int = 0
+
     # Optional tracked or other metadata, sticking to core Requirement
     @field_validator("day")
     @classmethod
@@ -52,7 +54,9 @@ class AddSlotRequest(BaseModel):
     @classmethod
     def validate_time_format(cls, value: str) -> str:
         if not TIME_PATTERN.fullmatch(value):
-            raise ValueError(f"Invalid time '{value}'. Must be in 24-hour HH:MM format.")
+            raise ValueError(
+                f"Invalid time '{value}'. Must be in 24-hour HH:MM format."
+            )
         return value
 
     @model_validator(mode="after")
