@@ -473,20 +473,16 @@ async def mark_attendance_qr(
 
     subject_oid = ObjectId(subject_id)
 
-    # Validate date is today
+    # Validate that the QR code was made today, in the school's time zone
     from datetime import datetime, timezone
 
     try:
         qr_date = datetime.fromisoformat(payload.date.replace("Z", "+00:00"))
-        local_now = school_now()
-        today = local_now.date()
-        qr_day = (
-            qr_date.astimezone(local_now.tzinfo).date()
-            if qr_date.tzinfo
-            else qr_date.date()
-        )
+        today = school_today()
+        if qr_date.tzinfo:
+            qr_date = qr_date.astimezone(school_now().tzinfo)
 
-        if qr_day != today:
+        if qr_date.date() != today:
             raise HTTPException(
                 status_code=400,
                 detail=(

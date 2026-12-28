@@ -20,9 +20,9 @@ from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.db.mongo import db
+from app.db.nonce_store import consume_nonce, release_nonce
 from app.services.attendance_ledger import record_marks
 from app.utils.school_time import school_today
-from app.db.nonce_store import consume_nonce, release_nonce
 from app.utils.qr_token import (
     create_qr_token,
     decode_qr_token,
