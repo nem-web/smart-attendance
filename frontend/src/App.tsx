@@ -3,10 +3,8 @@ import { Routes, Route, useLocation, Navigate } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
 import { useTheme } from "./theme/ThemeContext";
 import Header from "./components/Header";
-import ProtectedRoute, {
-  getHomeRouteForRole,
-  getStoredUser,
-} from "./components/ProtectedRoute";
+import ProtectedRoute from "./components/ProtectedRoute";
+import { getHomeRouteForRole, getStoredUser } from "./utils/auth";
 import DeviceBindingOtpModal from "./components/DeviceBindingOtpModal";
 import { useDeviceBinding } from "./hooks/useDeviceBinding";
 import { LoadingFallback } from "./components/Skeleton";
