@@ -1,0 +1,12 @@
+{
+  "description": "Bounded CI smoke performance budgets (ms except CLS). Core Web Vitals targets live in src/utils/telemetry.js.",
+  "routes": {
+    "/login": {
+      "ttfbMs": 1500,
+      "fcpMs": 3000,
+      "domContentLoadedMs": 5000,
+      "loadMs": 8000,
+      "cls": 0.25
+    }
+  }
+}

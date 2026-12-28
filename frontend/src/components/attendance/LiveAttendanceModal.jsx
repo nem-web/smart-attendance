@@ -12,6 +12,7 @@ import {
 import PropTypes from 'prop-types';
 import toast from 'react-hot-toast';
 import { fetchSubjectStudents } from "../../api/teacher";
+import { toLocalDate } from "../../utils/localDate";
 
 // Helper for distance calculation (Haversine formula)
 const calculateDistance = (lat1, lon1, lat2, lon2) => {
@@ -208,6 +209,7 @@ export default function LiveAttendanceModal({ sessionId, subjectId, onClose, sub
         const api = (await import("../../api/axiosClient")).default;
         await api.post("/attendance/confirm", {
             subject_id: subjectId,
+            date: toLocalDate(),
             present_students: presentStudents,
             absent_students: absentStudents
         });

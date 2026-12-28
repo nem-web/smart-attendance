@@ -262,6 +262,19 @@ def teacher_token_header(make_token_header):
     return lambda tid: make_token_header(tid, "teacher")
 
 
+@pytest_asyncio.fixture
+async def login_teacher(db):
+    """Create a teacher with the given ID and return their auth headers."""
+    from app.utils.jwt_token import create_jwt
+
+    async def _login(teacher_id):
+        await db.users.insert_one({"_id": teacher_id, "role": "teacher"})
+        await db.teachers.insert_one({"userId": teacher_id})
+        return {"Authorization": f"Bearer {create_jwt(str(teacher_id), 'teacher')}"}
+
+    return _login
+
+
 @pytest.fixture
 def student_token_header(make_token_header):
     return lambda sid: make_token_header(sid, "student")

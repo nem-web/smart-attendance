@@ -15,7 +15,7 @@ from httpx import AsyncClient
 
 @pytest.mark.asyncio
 async def test_student_attendance_total_and_percentage_updated_on_confirm(
-    client: AsyncClient, db
+    client: AsyncClient, db, login_teacher
 ):
     """
     Test that when attendance is confirmed for a student,
@@ -27,6 +27,7 @@ async def test_student_attendance_total_and_percentage_updated_on_confirm(
     subject_id = ObjectId()
     teacher_id = ObjectId()
     student_id = ObjectId()
+    teacher_headers = await login_teacher(teacher_id)
 
     # Create subject with student
     await db.subjects.insert_one(
@@ -55,6 +56,7 @@ async def test_student_attendance_total_and_percentage_updated_on_confirm(
     # Confirm first attendance (Mark Present)
     response = await client.post(
         "/attendance/confirm",
+        headers=teacher_headers,
         json={
             "subject_id": str(subject_id),
             "date": str(date.today()),
@@ -89,7 +91,7 @@ async def test_student_attendance_total_and_percentage_updated_on_confirm(
 
 @pytest.mark.asyncio
 async def test_student_attendance_percentage_calculated_correctly_present_and_absent(
-    client: AsyncClient, db
+    client: AsyncClient, db, login_teacher
 ):
     """
     Test that attendance percentage is calculated correctly when we have
@@ -98,6 +100,7 @@ async def test_student_attendance_percentage_calculated_correctly_present_and_ab
     subject_id = ObjectId()
     teacher_id = ObjectId()
     student_id = ObjectId()
+    teacher_headers = await login_teacher(teacher_id)
 
     await db.subjects.insert_one(
         {
@@ -126,6 +129,7 @@ async def test_student_attendance_percentage_calculated_correctly_present_and_ab
     for _ in range(3):
         response = await client.post(
             "/attendance/confirm",
+            headers=teacher_headers,
             json={
                 "subject_id": str(subject_id),
                 "date": str(date.today()),
@@ -146,6 +150,7 @@ async def test_student_attendance_percentage_calculated_correctly_present_and_ab
     for _ in range(2):
         response = await client.post(
             "/attendance/confirm",
+            headers=teacher_headers,
             json={
                 "subject_id": str(subject_id),
                 "date": str(date.today()),
@@ -184,7 +189,7 @@ async def test_student_attendance_percentage_calculated_correctly_present_and_ab
 
 @pytest.mark.asyncio
 async def test_get_my_subjects_returns_correct_attendance_data(
-    client: AsyncClient, db, make_token_header
+    client: AsyncClient, db, make_token_header, login_teacher
 ):
     """
     Test that the get_my_subjects endpoint returns correct attendance data.
@@ -195,6 +200,7 @@ async def test_get_my_subjects_returns_correct_attendance_data(
     student_id = ObjectId()
     subject_id = ObjectId()
     teacher_id = ObjectId()
+    teacher_headers = await login_teacher(teacher_id)
 
     # Create user document
     await db.users.insert_one(
@@ -245,6 +251,7 @@ async def test_get_my_subjects_returns_correct_attendance_data(
     for i in range(4):
         response = await client.post(
             "/attendance/confirm",
+            headers=teacher_headers,
             json={
                 "subject_id": str(subject_id),
                 "date": str(date.today()),
@@ -267,6 +274,7 @@ async def test_get_my_subjects_returns_correct_attendance_data(
     # Mark absent once
     response = await client.post(
         "/attendance/confirm",
+        headers=teacher_headers,
         json={
             "subject_id": str(subject_id),
             "date": str(date.today()),

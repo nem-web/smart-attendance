@@ -99,14 +99,46 @@ async def api_get_my_profile(current_user: dict = Depends(get_current_user)):
 
 
 # ============================
-# GET STUDENT PROFILE (PUBLIC)
+# GET STUDENT PROFILE
 # ============================
+async def _can_read_profile(current_user: dict, student_oid: ObjectId) -> bool:
+    """Students can read their own profile, teachers those of their students."""
+    user_oid = ObjectId(current_user["id"])
+
+    if current_user.get("role") == "student":
+        return user_oid == student_oid
+
+    if current_user.get("role") == "teacher":
+        subject = await db.subjects.find_one(
+            {"professor_ids": user_oid, "students.student_id": student_oid},
+            {"_id": 1},
+        )
+        return subject is not None
+
+    # No other role has a stored relationship with a student
+    return False
+
+
 @router.get("/{student_id}/profile")
-async def api_get_student_profile(student_id: str):
+async def api_get_student_profile(
+    student_id: str, current_user: dict = Depends(get_current_user)
+):
+    if not ObjectId.is_valid(student_id):
+        raise HTTPException(status_code=404, detail="Student not found")
+
+    # The same answer for unknown students, so that IDs cannot be probed
+    if not await _can_read_profile(current_user, ObjectId(student_id)):
+        raise HTTPException(
+            status_code=403, detail="You do not have access to this profile"
+        )
+
     profile = await get_student_profile(student_id)
 
     if not profile:
         raise HTTPException(status_code=404, detail="Student not found")
+
+    # Only the student needs this, and gets it from /me/profile
+    profile.pop("webauthn_credentials", None)
 
     return profile
 

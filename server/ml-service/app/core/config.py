@@ -1,10 +1,7 @@
 import json
-import logging
 from pydantic_settings import BaseSettings
 from pydantic import model_validator
 from typing import List, Union
-
-logger = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -39,21 +36,23 @@ class Settings(BaseSettings):
     class Config:
         env_file = ".env"
         case_sensitive = True
+        hide_input_in_errors = True
 
     @model_validator(mode="after")
     def validate_api_keys(self) -> "Settings":
-        """
-        Validate API keys with legacy fallback logic.
-        Prefers ML_API_KEY then API_KEY, falls back to a development key if neither is set.
-        """
+        """Require an explicitly configured ML API key."""
         api_key = self.ML_API_KEY or self.API_KEY
-        if not api_key:
-            api_key = "dev-ml-key"
-            logger.warning(
-                "ML_API_KEY is not set. Using insecure development fallback key. "
-                "Set ML_API_KEY in production environments."
+
+        if not api_key or not api_key.strip():
+            raise ValueError(
+                "ML_API_KEY or legacy API_KEY must be configured."
             )
-        # Keep both fields in sync for legacy and current access paths
+
+        if api_key.strip() == "dev-ml-key":
+            raise ValueError(
+                "The insecure development API key is not allowed."
+            )
+
         self.ML_API_KEY = api_key
         self.API_KEY = api_key
         return self

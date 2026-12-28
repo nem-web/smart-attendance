@@ -1152,10 +1152,12 @@ The API implements rate limiting to prevent abuse and ensure fair usage.
 
 ### ML Service Authentication
 
-All ML service routes require API key authentication via the `X-API-Key` header and validate it against the `ML_API_KEY` environment variable.
+Render and the backend use public `GET /health` to check ML reachability. It returns only a status and timestamp. In the backend's `GET /health/detailed` response, `checks.ml_service` covers reachability only.
+
+All other ML routes require an `X-API-Key` matching `ML_API_KEY`. To verify credentials and check ML storage, call the ML service directly. A storage failure sets the response body’s `status` to `unhealthy` even with HTTP 200.
 
 ```http
-GET /health
+GET /health/detailed
 X-API-Key: your-ml-service-api-key
 ```
 

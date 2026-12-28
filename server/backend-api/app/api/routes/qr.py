@@ -82,6 +82,7 @@ async def generate_qr(
         403: {"description": "Student ID mismatch (trying to mark for someone else)"},
         409: {"description": "QR already used or attendance already marked today"},
         422: {"description": "Validation error (bad payload / course not found)"},
+        503: {"description": "QR attendance temporarily unavailable"},
     },
 )
 async def qr_mark_attendance(

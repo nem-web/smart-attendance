@@ -35,6 +35,7 @@ def get_cpu_usage():
 
 @router.get("/health")
 async def health_check():
+    """Public liveness probe for Render and the backend. No diagnostics."""
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
 
 
@@ -47,6 +48,7 @@ async def readiness_check():
 
 @router.get("/health/detailed")
 async def detailed_health():
+    """API-key protected diagnostics. Storage failure marks the service unhealthy."""
     try:
         total, used, free = shutil.disk_usage(".")
         storage = {
@@ -58,7 +60,7 @@ async def detailed_health():
         storage = {"healthy": False}
 
     return {
-        "status": "healthy",
+        "status": "healthy" if storage["healthy"] else "unhealthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "checks": {"storage": storage},
         "metrics": {

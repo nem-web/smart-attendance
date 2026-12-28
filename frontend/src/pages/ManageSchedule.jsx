@@ -16,6 +16,7 @@ import {
   CheckCircle,
   ChevronLeft,
   ChevronRight,
+  Upload,
 } from "lucide-react";
 import { getSettings, updateSettings } from "../api/schedule";
 import { fetchMySubjects } from "../api/teacher";
@@ -24,6 +25,7 @@ import { getExams } from "../api/exams";
 import Spinner from "../components/Spinner";
 import HolidaysModal from "../components/HolidaysModal";
 import ExamDaysModal from "../components/ExamDaysModal";
+import CalendarImportModal from "../components/CalendarImportModal";
 
 export default function ManageSchedule() {
   const { t } = useTranslation();
@@ -43,6 +45,7 @@ export default function ManageSchedule() {
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [holidaysModalOpen, setHolidaysModalOpen] = useState(false);
   const [examModalOpen, setExamModalOpen] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
   const [holidays, setHolidays] = useState([]);
   const [exams, setExams] = useState([]);
   const yearScrollRef = useRef(null);

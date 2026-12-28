@@ -24,6 +24,7 @@ from app.api.routes.holidays import router as holidays_router
 from app.api.routes.notifications import router as notifications_router
 from app.api.routes.qr import qr_router, qr_attendance_router
 from app.api.routes.reports import router as reports_router
+from app.api.routes.calendar_import import router as calendar_import_router
 from app.api.routes.schedule import router as schedule_router
 from app.api.routes.teacher_settings import router as teacher_settings_router
 
@@ -36,6 +37,7 @@ from app.services.attendance import ensure_indexes as ensure_attendance_indexes
 from app.services.schedule_service import ensure_indexes as ensure_schedule_indexes
 from app.services.ml_client import ml_client
 from app.services.attendance_socket_service import sio
+from app.services.qr_service import ensure_qr_attendance_indexes
 
 # DB
 from app.db.mongo import db, verify_db_connection
@@ -100,6 +102,9 @@ async def lifespan(app: FastAPI):
 
         await create_indexes(db)
         logger.info("application indexes ensured")
+
+        await ensure_qr_attendance_indexes()
+        logger.info("QR attendance unique index ensured")
 
     except Exception as e:
         logger.warning(
@@ -209,6 +214,7 @@ def create_app() -> FastAPI:
     app.include_router(qr_router, prefix="/api")
     app.include_router(qr_attendance_router, prefix="/api")
     app.include_router(reports_router, prefix="/api")
+    app.include_router(calendar_import_router, prefix="/api")
     app.include_router(schedule_router, prefix="/api")
     app.include_router(teacher_settings_router, prefix="/api")
 
