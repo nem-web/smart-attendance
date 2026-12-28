@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import hmac
 import secrets
@@ -243,11 +244,10 @@ async def register_verify(
         )
         if embedded is None:
             raise HTTPException(status_code=500, detail="Credential was not saved")
-        import base64
+        
 
         def _unb64(value):
-            return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
-
+            return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)
         verification = SimpleNamespace(
             credential_id=_unb64(credential_id),
             credential_public_key=_unb64(embedded["public_key"]),
@@ -266,7 +266,8 @@ async def register_verify(
             if credential_id not in pre_existing_ids:
                 await db.users.update_one(
                     {"_id": user_doc["_id"]},
-                    {"$pull": {"webauthn_credentials": {"credential_id": credential_id}}},
+                    {"$pull": {"webauthn_credentials": 
+                               {"credential_id": credential_id}}},
                 )
             code = 409 if isinstance(exc, AttendanceDeviceConflict) else 403
             raise HTTPException(status_code=code, detail=str(exc))
@@ -338,7 +339,7 @@ async def authenticate_verify(
                 status_code=403, detail="This attendance device has been revoked"
             )
         credential = parse_authentication_credential_json(body)
-        result = await verify_auth_response(user_doc, credential, origin, rp_id)
+        await verify_auth_response(user_doc, credential, origin, rp_id)
         return {"status": "success"}
     except HTTPException:
         raise
