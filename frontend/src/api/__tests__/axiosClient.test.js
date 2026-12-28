@@ -42,6 +42,7 @@ describe("token refresh", () => {
   });
 
   const refreshStarted = () => vi.waitFor(() => expect(axios.post).toHaveBeenCalled());
+  const revoke = () => refresh.reject({ response: { status: 401 } });
   const succeed = () =>
     refresh.resolve({ data: { token: "new", refresh_token: "refresh-2" } });
 
@@ -92,7 +93,7 @@ describe("token refresh", () => {
   it("logs out once when the shared refresh fails", async () => {
     const requests = Promise.allSettled([api.get("/a"), api.get("/b")]);
     await refreshStarted();
-    refresh.reject(new Error("revoked"));
+    revoke();
 
     for (const { reason } of await requests) expect(reason.response.status).toBe(401);
     expect(axios.post).toHaveBeenCalledTimes(1);
@@ -104,7 +105,7 @@ describe("token refresh", () => {
 
   it.each([
     ["succeeds", () => succeed()],
-    ["fails", () => refresh.reject(new Error("revoked"))],
+    ["fails", () => revoke()],
   ])("keeps a new login when the old refresh %s", async (_name, finish) => {
     const request = api.get("/a").catch(() => {});
     await refreshStarted();
@@ -116,6 +117,21 @@ describe("token refresh", () => {
     expect(localStorage.getItem("token")).toBe("other");
     expect(localStorage.getItem("refresh_token")).toBe("other-refresh");
     expect(window.location.href).toBe("/dashboard");
+  });
+
+  it("stays signed in and tries again later when the refresh gets no answer", async () => {
+    const request = api.get("/a").catch((error) => error.response.status);
+    await refreshStarted();
+    expect(axios.post.mock.calls[0][2].timeout).toBeGreaterThan(0);
+    refresh.reject(new Error("timeout"));
+    expect(await request).toBe(401);
+    expect(localStorage.getItem("refresh_token")).toBe("refresh-1");
+    expect(window.location.href).toBe("/dashboard");
+
+    const retry = api.get("/a");
+    await vi.waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
+    succeed();
+    await retry;
   });
 
   it("waits for another tab and uses its new token", async () => {

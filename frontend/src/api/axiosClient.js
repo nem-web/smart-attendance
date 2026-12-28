@@ -29,6 +29,8 @@ api.interceptors.request.use((config) => {
 const withTabLock = (task) =>
   navigator.locks ? navigator.locks.request("refresh-session", task) : task();
 
+const REFRESH_TIMEOUT_MS = 30_000;
+
 const endSession = async () => {
   // Preserve device UUID before clearing storage on refresh failure
   const currentDeviceId = localStorage.getItem("device_uuid");
@@ -53,9 +55,15 @@ const requestNewTokens = async (rejectedAuthorization) => {
 
   let data;
   try {
-    ({ data } = await axios.post("/auth/refresh-token", { refresh_token: refreshToken }));
+    // The timeout releases the lock, so a stalled refresh cannot block every tab
+    ({ data } = await axios.post(
+      "/auth/refresh-token",
+      { refresh_token: refreshToken },
+      { timeout: REFRESH_TIMEOUT_MS }
+    ));
   } catch (error) {
-    if (isSameSession()) await endSession();
+    // Without an answer (offline, timeout) the refresh token may still be valid
+    if (error.response && isSameSession()) await endSession();
     throw error;
   }
   if (!isSameSession()) throw new Error("The session changed during the refresh");
