@@ -339,7 +339,7 @@ async def authenticate_verify(
             )
         credential = parse_authentication_credential_json(body)
         result = await verify_auth_response(user_doc, credential, origin, rp_id)
-        return result
+        return {"status": "success"}
     except HTTPException:
         raise
     except Exception as e:
