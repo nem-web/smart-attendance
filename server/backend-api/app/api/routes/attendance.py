@@ -36,7 +36,7 @@ from app.utils.geo import calculate_distance
 from app.schemas.attendance import QRAttendanceRequest
 from app.core.security import get_current_user
 from app.utils.jwt_token import decode_jwt
-from app.utils.school_time import school_today
+from app.utils.school_time import school_now, school_today
 from fastapi import Depends
 
 from app.services.attendance_socket_service import stop_and_save_session, sio
@@ -480,15 +480,15 @@ async def mark_attendance_qr(
 
     subject_oid = ObjectId(subject_id)
 
-    # Validate date is today
+    # Validate that the QR code was made today, in the school's time zone
     from datetime import datetime, timezone
 
     try:
         qr_date = datetime.fromisoformat(payload.date.replace("Z", "+00:00"))
-        today = datetime.now(timezone.utc).date()
-        qr_day = qr_date.date()
+        if qr_date.tzinfo:
+            qr_date = qr_date.astimezone(school_now().tzinfo)
 
-        if qr_day != today:
+        if qr_date.date() != school_today():
             raise HTTPException(
                 status_code=400,
                 detail=(

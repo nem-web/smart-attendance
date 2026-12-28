@@ -22,6 +22,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { fetchSubjectAnalytics, fetchGlobalStats, fetchTopPerformers, fetchClassRisk, fetchAttendanceTrend } from "../api/analytics";
 import { fetchMySubjects } from "../api/teacher";
+import { toLocalDate } from "../utils/localDate";
 import Spinner from "../components/Spinner";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -134,8 +135,8 @@ export default function Analytics() {
         else if (selectedPeriod === 'Month') start.setMonth(end.getMonth() - 1);
         else if (selectedPeriod === 'Semester') start.setMonth(end.getMonth() - 6);
         return { 
-            start: start.toISOString().split('T')[0], 
-            end: end.toISOString().split('T')[0] 
+            start: toLocalDate(start),
+            end: toLocalDate(end),
         };
     };
 

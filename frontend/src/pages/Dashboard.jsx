@@ -85,19 +85,8 @@ export default function Dashboard() {
   useEffect(() => {
     const loadTrendData = async () => {
       try {
-        const today = new Date();
-        const firstDay = new Date(today);
-        const day = today.getDay();
-        const diff = today.getDate() - day + (day === 0 ? -6 : 1); // Adjust when day is Sunday
-        firstDay.setDate(diff); // Monday
-        
-        const lastDay = new Date(firstDay);
-        lastDay.setDate(firstDay.getDate() + 6); // Sunday
-
-        const trend = await fetchAttendanceTrend({
-          dateFrom: firstDay.toISOString().split('T')[0],
-          dateTo: lastDay.toISOString().split('T')[0]
-        });
+        // Without dates the server uses the current week at the school
+        const trend = await fetchAttendanceTrend();
 
         // Map backend data to recharts specific format if needed
         const formattedData = (trend.data || []).map(item => {
