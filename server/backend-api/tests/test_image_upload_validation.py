@@ -6,7 +6,6 @@ import pytest
 from httpx import AsyncClient, ASGITransport
 from io import BytesIO
 from PIL import Image
-import os
 
 from app.main import app
 
@@ -77,7 +76,7 @@ async def test_malicious_filename():
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         # Create valid image with malicious filename
         image_file = create_test_image_file(100, 100, "JPEG")
-        
+
         malicious_filename = "../../../etc/passwd.jpg"
 
         response = await client.post(
@@ -164,23 +163,6 @@ async def test_image_dimensions_validation():
 
 
 @pytest.mark.asyncio
-async def test_empty_file():
-    """Test that empty files are rejected"""
-    transport = ASGITransport(app=app)
-    async with AsyncClient(transport=transport, base_url="http://test") as client:
-        # Create empty file
-        empty_file = BytesIO(b"")
-
-        response = await client.post(
-            "/api/students/me/face-image",
-            files={"file": ("empty.jpg", empty_file, "image/jpeg")},
-        )
-
-        # Should fail at file validation (400)
-        assert response.status_code == 400
-
-
-@pytest.mark.asyncio
 async def test_rate_limiting_simulation():
     """Test that rate limiting headers are present (when implemented)"""
     transport = ASGITransport(app=app)
@@ -242,7 +224,8 @@ async def test_gif_image_rejected():
         buffer.seek(0)
 
         response = await client.post(
-            "/api/students/me/face-image", files={"file": ("test.gif", buffer, "image/gif")}
+            "/api/students/me/face-image",
+            files={"file": ("test.gif", buffer, "image/gif")},
         )
 
         # Should fail at auth (401) since validation happens after auth

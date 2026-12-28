@@ -277,14 +277,16 @@ async def login(request: Request, response: Response, payload: LoginRequest):
     refresh_token_hash = hash_refresh_token(refresh_token)
     refresh_token_expires_at = datetime.now(timezone.utc) + timedelta(days=7)
 
-    await db.refresh_tokens.insert_one({
-        "user_id": user["_id"],
-        "token_hash": refresh_token_hash,
-        "session_id": session_id,
-        "created_at": datetime.now(timezone.utc),
-        "expires_at": refresh_token_expires_at,
-        "revoked": False,
-    })
+    await db.refresh_tokens.insert_one(
+        {
+            "user_id": user["_id"],
+            "token_hash": refresh_token_hash,
+            "session_id": session_id,
+            "created_at": datetime.now(timezone.utc),
+            "expires_at": refresh_token_expires_at,
+            "revoked": False,
+        }
+    )
 
     update_data = {
         "current_active_session": hash_session_id(session_id),
@@ -338,7 +340,7 @@ async def refresh_token_endpoint(
                 "token_hash": refresh_token_hash,
                 "revoked": False,
             },
-            {"$set": {"revoked": True}}
+            {"$set": {"revoked": True}},
         )
 
         if not stored_token:
@@ -348,8 +350,7 @@ async def refresh_token_endpoint(
         normalized_expiry = _normalize_expiry(stored_token.get("expires_at"))
         if normalized_expiry is None or normalized_expiry < datetime.now(timezone.utc):
             await db.refresh_tokens.update_one(
-                {"_id": stored_token["_id"]},
-                {"$set": {"revoked": True}}
+                {"_id": stored_token["_id"]}, {"$set": {"revoked": True}}
             )
             raise HTTPException(status_code=401, detail="Refresh token expired")
 
@@ -379,14 +380,16 @@ async def refresh_token_endpoint(
         new_refresh_token_hash = hash_refresh_token(new_refresh_token)
         new_refresh_token_expires_at = datetime.now(timezone.utc) + timedelta(days=7)
 
-        await db.refresh_tokens.insert_one({
-            "user_id": user["_id"],
-            "token_hash": new_refresh_token_hash,
-            "session_id": session_id,
-            "created_at": datetime.now(timezone.utc),
-            "expires_at": new_refresh_token_expires_at,
-            "revoked": False,
-        })
+        await db.refresh_tokens.insert_one(
+            {
+                "user_id": user["_id"],
+                "token_hash": new_refresh_token_hash,
+                "session_id": session_id,
+                "created_at": datetime.now(timezone.utc),
+                "expires_at": new_refresh_token_expires_at,
+                "revoked": False,
+            }
+        )
 
         return {
             "user_id": str(user["_id"]),
@@ -671,7 +674,6 @@ async def verify_email(token: str = Query(...)):
     return RedirectResponse(url=f"{FRONTEND_BASE_URL}/login?verified=true")
 
 
-
 async def _send_resend_verification_email(
     user: dict,
     email: str,
@@ -714,9 +716,7 @@ async def _send_resend_verification_email(
                     restore_update,
                 )
             except Exception:
-                logger.exception(
-                    "Failed to restore verification token for %s", email
-                )
+                logger.exception("Failed to restore verification token for %s", email)
 
 
 @router.post("/resend-verification")
@@ -762,9 +762,7 @@ async def resend_verification_email(
         },
     )
 
-    verify_link = (
-        f"{BACKEND_BASE_URL}/auth/verify-email?token={verification_token}"
-    )
+    verify_link = f"{BACKEND_BASE_URL}/auth/verify-email?token={verification_token}"
 
     background_tasks.add_task(
         _send_resend_verification_email,
@@ -775,6 +773,7 @@ async def resend_verification_email(
     )
 
     return generic_response
+
 
 oauth.register(
     name="google",
@@ -854,14 +853,16 @@ async def google_callback(request: Request):
     refresh_token_expires_at = datetime.now(timezone.utc) + timedelta(days=7)
 
     try:
-        await db.refresh_tokens.insert_one({
-            "user_id": user["_id"],
-            "token_hash": refresh_token_hash,
-            "session_id": session_id,
-            "created_at": datetime.now(timezone.utc),
-            "expires_at": refresh_token_expires_at,
-            "revoked": False,
-        })
+        await db.refresh_tokens.insert_one(
+            {
+                "user_id": user["_id"],
+                "token_hash": refresh_token_hash,
+                "session_id": session_id,
+                "created_at": datetime.now(timezone.utc),
+                "expires_at": refresh_token_expires_at,
+                "revoked": False,
+            }
+        )
 
         await db.users.update_one(
             {"_id": user["_id"]},
@@ -1097,7 +1098,6 @@ async def logout(request: Request):
         user_id = decoded.get("user_id")
         session_id = decoded.get("session_id")
 
-
         if not user_id:
             raise HTTPException(
                 status_code=401, detail="Invalid token payload: missing user_id"
@@ -1128,22 +1128,15 @@ async def logout(request: Request):
             logger.warning("Logout attempted for non-existent user: %s", user_id)
             raise HTTPException(status_code=404, detail="User not found")
 
-        
         # Revoke refresh tokens whether we have a specific session or not
-        revoke_filter = {
-            "user_id": obj_id,
-            "revoked": False
-        }
-        
+        revoke_filter = {"user_id": obj_id, "revoked": False}
+
         if session_id:
             revoke_filter["session_id"] = session_id
         else:
             revoke_filter["session_id"] = {"$exists": False}
 
-        await db.refresh_tokens.update_many(
-            revoke_filter,
-            {"$set": {"revoked": True}}
-        )
+        await db.refresh_tokens.update_many(revoke_filter, {"$set": {"revoked": True}})
 
         update_query = {}
 
@@ -1152,9 +1145,9 @@ async def logout(request: Request):
             update_query["$unset"] = {"current_active_session": 1}
 
         if user.get("role") == "student":
-            update_query.setdefault("$set", {})[
-                "last_logout_time"
-            ] = datetime.now(timezone.utc)
+            update_query.setdefault("$set", {})["last_logout_time"] = datetime.now(
+                timezone.utc
+            )
 
         if update_query:
             await db.users.update_one({"_id": obj_id}, update_query)

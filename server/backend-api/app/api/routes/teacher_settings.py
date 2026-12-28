@@ -182,6 +182,7 @@ async def put_settings_route(
 
 # ---------------- AVATAR UPLOAD ----------------
 
+
 @router.post("/upload-avatar")
 async def upload_avatar(
     request: Request,
@@ -190,7 +191,7 @@ async def upload_avatar(
 ):
     """
     Upload teacher avatar with comprehensive security validation.
-    
+
     Security features:
     - Rate limiting (5 uploads per hour per user)
     - Magic number validation (file signature verification)
@@ -200,30 +201,28 @@ async def upload_avatar(
     - Content type verification
     """
     user_id = current["id"]
-    
+
     # 1. Enforce rate limiting
     await enforce_upload_rate_limit(
-        user_id=user_id,
-        operation="avatar_upload",
-        request=request
+        user_id=user_id, operation="avatar_upload", request=request
     )
-    
+
     # 2. Comprehensive file validation and security processing
     try:
         validation_result = await file_validator.validate_upload_file(
             file=file,
             max_size=5 * 1024 * 1024,  # 5MB
-            strip_metadata=True
+            strip_metadata=True,
         )
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Avatar validation error for teacher {user_id}: {e}")
         raise HTTPException(
-            status_code=400, 
-            detail="File validation failed. Please try with a different image."
+            status_code=400,
+            detail="File validation failed. Please try with a different image.",
         )
-    
+
     # 3. Log security validation results
     logger.info(
         f"Avatar upload validation passed for teacher {user_id}: "
@@ -232,11 +231,11 @@ async def upload_avatar(
         f"mime_type={validation_result['mime_type']}, "
         f"hash={validation_result['hash'][:16]}..."
     )
-    
+
     # 4. Upload processed image to Cloudinary with secure naming
     try:
         upload_result = cloudinary.uploader.upload(
-            validation_result['content'],
+            validation_result["content"],
             folder="teachers/avatars",  # Fixed typo: "avtars" -> "avatars"
             public_id=f"teacher_{user_id}_{validation_result['hash'][:8]}",
             overwrite=True,
@@ -244,23 +243,22 @@ async def upload_avatar(
             # Additional security options
             invalidate=True,  # Invalidate CDN cache
             quality="auto:good",  # Optimize quality
-            fetch_format="auto"  # Auto-optimize format
+            fetch_format="auto",  # Auto-optimize format
         )
-        
+
         avatar_url = upload_result["secure_url"]
-        
+
         # Log successful upload
         logger.info(
             f"Avatar uploaded successfully for teacher {user_id}: "
             f"cloudinary_id={upload_result.get('public_id')}, "
             f"url={avatar_url}"
         )
-        
+
     except Exception as e:
         logger.error(f"Cloudinary avatar upload failed for teacher {user_id}: {e}")
         raise HTTPException(
-            status_code=500, 
-            detail="Avatar upload failed. Please try again later."
+            status_code=500, detail="Avatar upload failed. Please try again later."
         )
 
     # 5. Update teacher record with audit trail
@@ -272,29 +270,28 @@ async def upload_avatar(
                 "$set": {
                     "avatarUrl": avatar_url,
                     "last_avatar_update": datetime.utcnow(),
-                    "avatar_image_hash": validation_result['hash']
+                    "avatar_image_hash": validation_result["hash"],
                 }
             },
         )
-        
+
         if result.matched_count == 0:
             logger.warning(f"No teacher record found for user {user_id}")
             raise HTTPException(status_code=404, detail="Teacher not found")
-            
+
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"Database update failed for teacher {user_id}: {e}")
         raise HTTPException(
-            status_code=500,
-            detail="Failed to save avatar. Please try again."
+            status_code=500, detail="Failed to save avatar. Please try again."
         )
 
     return {
         "message": "Avatar uploaded successfully",
         "avatarUrl": avatar_url,
-        "file_hash": validation_result['hash'][:16],  # Partial hash for verification
-        "processed_size": len(validation_result['content'])
+        "file_hash": validation_result["hash"][:16],  # Partial hash for verification
+        "processed_size": len(validation_result["content"]),
     }
 
 

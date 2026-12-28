@@ -31,9 +31,7 @@ def test_missing_api_key():
     assert response.status_code == 401
 
 
-@pytest.mark.parametrize(
-    "key", ["incorrect-key", "dev-ml-key", "", " "]
-)
+@pytest.mark.parametrize("key", ["incorrect-key", "dev-ml-key", "", " "])
 def test_invalid_api_key(key):
     response = client.get(
         "/protected",

@@ -242,8 +242,9 @@ export default function MarkAttendance() {
 
     if (!token) {
       console.warn("Socket Connect: No token found in localStorage");
-      setMlStatus("checking");
-      api.get('/auth/me').catch(e => console.error("Auth check failed", e));
+      api.get('/auth/me')
+        .catch(e => console.error("Auth check failed", e))
+        .finally(() => setMlStatus("checking"));
       return;
     }
 
@@ -306,6 +307,8 @@ export default function MarkAttendance() {
     socket.on("frame_skipped", onFrameSkipped);
 
     if (socket.connected) {
+      // The socket may be connected already, and then no "connect" event follows
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setMlStatus("ready");
     } else {
       socket.connect();

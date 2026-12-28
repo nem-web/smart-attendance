@@ -32,7 +32,9 @@ from app.api.routes.teacher_settings import router as teacher_settings_router
 from .core.config import APP_NAME, ORIGINS
 
 # Services
-from app.services.attendance_daily import ensure_indexes as ensure_attendance_daily_indexes
+from app.services.attendance_daily import (
+    ensure_indexes as ensure_attendance_daily_indexes,
+)
 from app.services.attendance import ensure_indexes as ensure_attendance_indexes
 from app.services.schedule_service import ensure_indexes as ensure_schedule_indexes
 from app.services.ml_client import ml_client
@@ -53,7 +55,10 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from .core.logging import setup_logging
 
 # Exceptions
-from .core.error_handlers import smart_attendance_exception_handler, generic_exception_handler
+from .core.error_handlers import (
+    smart_attendance_exception_handler,
+    generic_exception_handler,
+)
 from .core.exceptions import SmartAttendanceException
 
 # Middleware
@@ -84,6 +89,7 @@ if SENTRY_DSN := os.getenv("SENTRY_DSN"):
 
 
 # ---------------- LIFESPAN ----------------
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -137,6 +143,7 @@ async def lifespan(app: FastAPI):
 
 # ---------------- CREATE APP ----------------
 
+
 def create_app() -> FastAPI:
 
     app = FastAPI(
@@ -169,7 +176,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
 
     # ---------------- SECURITY MIDDLEWARE ----------------
 
@@ -244,7 +250,6 @@ app = socketio.ASGIApp(sio, app)
 # ---------------- LOCAL RUN ----------------
 
 if __name__ == "__main__":
-
     import uvicorn
 
     uvicorn.run(
