@@ -12,19 +12,13 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
     ["smart-attendance-ml", "smart-attendance-backend"],
 )
 def test_render_requires_ml_api_key(service_name):
-    blueprint = yaml.safe_load(
-        (REPO_ROOT / "render.yaml").read_text()
-    )
+    blueprint = yaml.safe_load((REPO_ROOT / "render.yaml").read_text())
 
     service = next(
-        service for service in blueprint["services"]
-        if service["name"] == service_name
+        service for service in blueprint["services"] if service["name"] == service_name
     )
 
-    keys = [
-        env for env in service["envVars"]
-        if env["key"] == "ML_API_KEY"
-    ]
+    keys = [env for env in service["envVars"] if env["key"] == "ML_API_KEY"]
 
     assert len(keys) == 1
     assert keys[0]["sync"] is False

@@ -6,9 +6,10 @@ import cv2
 import base64
 
 # Import the app
+from app.core.config import settings
 from app.main import app
 
-client = TestClient(app)
+client = TestClient(app, headers={"X-API-Key": settings.ML_API_KEY})
 
 
 # Helper to create a dummy image base64
@@ -50,19 +51,6 @@ def mock_encoder(monkeypatch):
     mock.return_value = [0.1] * 128
     monkeypatch.setattr("app.api.routes.face_recognition.get_face_embedding", mock)
     return mock
-
-
-# Dependency Override for API Key
-@pytest.fixture(autouse=True)
-def override_dependency():
-    try:
-        from app.core.security import verify_api_key
-
-        app.dependency_overrides[verify_api_key] = lambda: True
-    except ImportError:
-        pass
-    yield
-    app.dependency_overrides = {}
 
 
 def test_liveness_high_quality_acceptance(mock_face_mesh, mock_detector, mock_encoder):

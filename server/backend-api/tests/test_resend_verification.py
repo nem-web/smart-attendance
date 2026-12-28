@@ -1,4 +1,3 @@
-
 """
 Unit tests for the resend-verification endpoint (Issue #581).
 """
@@ -53,8 +52,7 @@ def test_resend_verification_success(client, mock_deps):
             "name": "Test User",
             "is_verified": False,
             "verification_token": "old-token",
-            "verification_expiry": datetime.now(timezone.utc)
-            + timedelta(hours=1),
+            "verification_expiry": datetime.now(timezone.utc) + timedelta(hours=1),
         }
     )
     mock_db.users.update_one = AsyncMock()
@@ -96,9 +94,7 @@ def test_resend_verification_success(client, mock_deps):
     ],
     ids=["unknown-user", "already-verified-user"],
 )
-def test_resend_verification_non_eligible_user(
-    client, mock_deps, user
-):
+def test_resend_verification_non_eligible_user(client, mock_deps, user):
     """Unknown and already-verified users receive the same response."""
     mock_db, mock_brevo = mock_deps
 
@@ -120,9 +116,7 @@ def test_resend_verification_non_eligible_user(
     mock_brevo.send_verification_email.assert_not_awaited()
 
 
-def test_resend_verification_email_failure_restores_old_token(
-    client, mock_deps
-):
+def test_resend_verification_email_failure_restores_old_token(client, mock_deps):
     """A provider failure restores the previous verification token."""
     mock_db, mock_brevo = mock_deps
 
@@ -200,6 +194,7 @@ async def test_resend_verification_rate_limiting(mock_deps):
     finally:
         limiter.enabled = original
 
+
 def test_resend_verification_replaces_expired_token(client, mock_deps):
     """An expired verification token is replaced with a fresh token."""
     mock_db, mock_brevo = mock_deps
@@ -211,8 +206,7 @@ def test_resend_verification_replaces_expired_token(client, mock_deps):
             "name": "Test User",
             "is_verified": False,
             "verification_token": "expired-token",
-            "verification_expiry": datetime.now(timezone.utc)
-            - timedelta(hours=1),
+            "verification_expiry": datetime.now(timezone.utc) - timedelta(hours=1),
         }
     )
     mock_db.users.update_one = AsyncMock()
@@ -233,9 +227,7 @@ def test_resend_verification_replaces_expired_token(client, mock_deps):
     mock_brevo.send_verification_email.assert_awaited_once()
 
 
-def test_resend_verification_failure_without_old_token(
-    client, mock_deps
-):
+def test_resend_verification_failure_without_old_token(client, mock_deps):
     """A failed email send removes the newly generated token."""
     mock_db, mock_brevo = mock_deps
 
@@ -308,9 +300,7 @@ def test_resend_response_is_sent_before_email_delivery(mock_deps):
         )
         email_called_after_response[0] = True
 
-    mock_brevo.send_verification_email = AsyncMock(
-        side_effect=send_email
-    )
+    mock_brevo.send_verification_email = AsyncMock(side_effect=send_email)
 
     app = FastAPI()
     app.add_middleware(

@@ -419,8 +419,6 @@ async def test_analytics_teacher_only(
     assert "Only teachers" in response.json()["detail"]
 
 
-
-
 @pytest.mark.asyncio
 async def test_attendance_trend_forbidden_for_unowned_class(
     client: AsyncClient, db, teacher_token_header

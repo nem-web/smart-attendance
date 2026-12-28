@@ -4,6 +4,8 @@ Tests for image validation in ML service
 
 import base64
 from io import BytesIO
+
+import numpy as np
 from PIL import Image
 
 from app.utils import image_validation
@@ -166,8 +168,8 @@ def test_rgb_conversion():
 def test_valid_png_image_to_numpy():
     """Test that valid PNG image decodes to numpy array"""
     image_base64 = create_test_image(500, 500, "PNG")
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        image_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(image_base64)
     )
 
     assert success is True
@@ -184,8 +186,8 @@ def test_image_too_large_base64_to_numpy(monkeypatch):
     monkeypatch.setattr(image_validation, "MAX_BASE64_SIZE", 10)
     image_base64 = "A" * 11
 
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        image_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(image_base64)
     )
 
     assert success is False
@@ -201,8 +203,8 @@ def test_image_too_large_decoded_bytes_to_numpy(monkeypatch):
     decoded_size = len(base64.b64decode(image_base64, validate=True))
     monkeypatch.setattr(image_validation, "MAX_IMAGE_SIZE_BYTES", decoded_size - 1)
 
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        image_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(image_base64)
     )
 
     assert success is False
@@ -216,8 +218,8 @@ def test_invalid_base64_to_numpy():
     """Test that invalid base64 string is rejected"""
     invalid_base64 = "not-valid-base64!@#$%"
 
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        invalid_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(invalid_base64)
     )
 
     assert success is False
@@ -231,8 +233,8 @@ def test_invalid_image_format_to_numpy():
     """Test that non-image bytes are rejected by cv2.imdecode"""
     invalid_image_base64 = base64.b64encode(b"not an image").decode("utf-8")
 
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        invalid_image_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(invalid_image_base64)
     )
 
     assert success is False
@@ -246,8 +248,8 @@ def test_image_dimensions_too_large_to_numpy():
     """Test that images with dimensions exceeding limit are rejected"""
     image_base64 = create_test_image(5000, 5000, "PNG")
 
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        image_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(image_base64)
     )
 
     assert success is False
@@ -262,8 +264,8 @@ def test_image_at_max_dimensions_to_numpy(monkeypatch):
     monkeypatch.setattr(image_validation, "MAX_IMAGE_DIMENSION", 64)
     image_base64 = create_test_image(64, 64, "PNG")
 
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        image_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(image_base64)
     )
 
     assert success is True
@@ -282,8 +284,8 @@ def test_bgr_to_rgb_conversion_to_numpy():
     buffer.seek(0)
     image_base64 = base64.b64encode(buffer.read()).decode("utf-8")
 
-    success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-        image_base64
+    success, image_bytes, image_np, error_msg, error_code = (
+        validate_and_decode_image_to_numpy(image_base64)
     )
 
     assert success is True

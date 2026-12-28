@@ -98,9 +98,7 @@ def test_preview_rejects_unsupported_file_type(client):
 
 def test_preview_detects_holiday_exam_overlap(client):
     csv_bytes = (
-        "type,date,name\n"
-        "holiday,2026-03-15,Holi\n"
-        "exam,2026-03-15,Maths Final\n"
+        "type,date,name\nholiday,2026-03-15,Holi\nexam,2026-03-15,Maths Final\n"
     ).encode("utf-8")
 
     with patch("app.api.routes.calendar_import.db") as mock_db:
@@ -130,8 +128,12 @@ def test_confirm_persists_valid_records(client):
         mock_db.holidays.find.return_value = _make_cursor([])
         mock_db.exams.find.return_value = _make_cursor([])
         mock_db.__getitem__.return_value.find.return_value = _make_cursor([])
-        mock_db.holidays.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
-        mock_db.exams.insert_one = AsyncMock(return_value=MagicMock(inserted_id=ObjectId()))
+        mock_db.holidays.insert_one = AsyncMock(
+            return_value=MagicMock(inserted_id=ObjectId())
+        )
+        mock_db.exams.insert_one = AsyncMock(
+            return_value=MagicMock(inserted_id=ObjectId())
+        )
 
         res = client.post("/api/schedule/import/confirm", json=payload)
 
@@ -154,7 +156,9 @@ def test_confirm_rolls_back_on_partial_failure(client):
         mock_db.holidays.insert_one = AsyncMock(
             return_value=MagicMock(inserted_id=inserted_holiday_id)
         )
-        mock_db.exams.insert_one = AsyncMock(side_effect=RuntimeError("db write failed"))
+        mock_db.exams.insert_one = AsyncMock(
+            side_effect=RuntimeError("db write failed")
+        )
         mock_db.holidays.delete_many = AsyncMock()
 
         with pytest.raises(RuntimeError, match="db write failed"):

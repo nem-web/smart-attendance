@@ -30,7 +30,7 @@ async def test_verify_otp_rate_limiting():
         # Make 3 requests (should succeed or return 400 for invalid OTP)
         for i in range(3):
             response = await client.post(
-                "/auth/verify-otp",
+                "/api/auth/verify-otp",
                 json={"email": "test@example.com", "otp": "123456"},
             )
             # Should get 400 (invalid OTP) not 429 (rate limited)
@@ -38,7 +38,7 @@ async def test_verify_otp_rate_limiting():
 
         # 4th request should be rate limited
         response = await client.post(
-            "/auth/verify-otp",
+            "/api/auth/verify-otp",
             json={"email": "test@example.com", "otp": "123456"},
         )
         assert response.status_code == 429
@@ -58,7 +58,7 @@ async def test_reset_password_rate_limiting():
         # Make 3 requests
         for i in range(3):
             response = await client.post(
-                "/auth/reset-password",
+                "/api/auth/reset-password",
                 json={
                     "email": "test@example.com",
                     "otp": "123456",
@@ -69,7 +69,7 @@ async def test_reset_password_rate_limiting():
 
         # 4th request should be rate limited
         response = await client.post(
-            "/auth/reset-password",
+            "/api/auth/reset-password",
             json={
                 "email": "test@example.com",
                 "otp": "123456",
@@ -92,7 +92,7 @@ async def test_verify_device_binding_otp_rate_limiting():
         # Make 3 requests
         for i in range(3):
             response = await client.post(
-                "/auth/verify-device-binding-otp",
+                "/api/auth/verify-device-binding-otp",
                 json={
                     "email": "test@example.com",
                     "otp": "123456",
@@ -103,7 +103,7 @@ async def test_verify_device_binding_otp_rate_limiting():
 
         # 4th request should be rate limited
         response = await client.post(
-            "/auth/verify-device-binding-otp",
+            "/api/auth/verify-device-binding-otp",
             json={
                 "email": "test@example.com",
                 "otp": "123456",
@@ -126,14 +126,14 @@ async def test_forgot_password_rate_limiting():
         # Make 5 requests (should succeed)
         for i in range(5):
             response = await client.post(
-                "/auth/forgot-password",
+                "/api/auth/forgot-password",
                 json={"email": "test@example.com"},
             )
             assert response.status_code in [200, 202, 404, 422]
 
         # 6th request should be rate limited
         response = await client.post(
-            "/auth/forgot-password",
+            "/api/auth/forgot-password",
             json={"email": "test@example.com"},
         )
         assert response.status_code == 429
@@ -153,14 +153,14 @@ async def test_rate_limit_per_ip():
         # Exhaust rate limit for IP1
         for i in range(3):
             response = await client1.post(
-                "/auth/verify-otp",
+                "/api/auth/verify-otp",
                 json={"email": f"user{i}@example.com", "otp": "123456"},
             )
             assert response.status_code in [400, 200, 422, 404]
 
         # 4th request from IP1 should be rate limited
         response = await client1.post(
-            "/auth/verify-otp",
+            "/api/auth/verify-otp",
             json={"email": "another@example.com", "otp": "123456"},
         )
         assert response.status_code == 429
@@ -168,7 +168,7 @@ async def test_rate_limit_per_ip():
     # IP2 should still be able to make requests using its own transport/client IP
     async with AsyncClient(transport=transport_ip2, base_url="http://test") as client2:
         response = await client2.post(
-            "/auth/verify-otp",
+            "/api/auth/verify-otp",
             json={"email": "different@example.com", "otp": "123456"},
         )
         # Should not be rate limited (different IP)
