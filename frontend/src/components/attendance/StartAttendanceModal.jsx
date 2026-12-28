@@ -1,11 +1,20 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 // import RotatingQR from "./RotatingQR";
 import LiveAttendanceModal from "./LiveAttendanceModal";
+import ErrorBoundary from "../common/ErrorBoundary";
 import { X, MapPin, Loader2 } from "lucide-react";
 import PropTypes from 'prop-types';
 import toast from 'react-hot-toast';
 
 export default function StartAttendanceModal({ sessionId, subjectId, onClose }) {
+  // The Generate QR button is gone by the time the live view can fail.
+  useEffect(() => {
+    const opener = document.activeElement;
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, []);
+
   const [showQR, setShowQR] = useState(false);
   const [loadingLocation, setLoadingLocation] = useState(false);
   const [teacherLocation, setTeacherLocation] = useState(null);
@@ -78,12 +87,14 @@ export default function StartAttendanceModal({ sessionId, subjectId, onClose }) 
 
   if (showQR) {
     return (
-      <LiveAttendanceModal 
-        sessionId={actualSessionId} 
-        subjectId={subjectId} 
-        onClose={onClose}
-        initialLocation={teacherLocation} 
-      />
+      <ErrorBoundary onClose={onClose}>
+        <LiveAttendanceModal
+          sessionId={actualSessionId}
+          subjectId={subjectId}
+          onClose={onClose}
+          initialLocation={teacherLocation}
+        />
+      </ErrorBoundary>
     );
   }
 

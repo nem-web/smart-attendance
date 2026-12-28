@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import App from "./App";
 
@@ -16,9 +16,12 @@ vi.mock("./hooks/useDeviceBinding", () => ({
   }),
 }));
 
-vi.mock("./components/Header", () => ({
-  default: () => <div data-testid="header">Header</div>,
-}));
+vi.mock("./components/Header", async () => {
+  const { Link } = await import("react-router-dom");
+  return {
+    default: () => <Link data-testid="header" to="/reports">Reports</Link>,
+  };
+});
 
 vi.mock("./components/DeviceBindingOtpModal", () => ({
   default: () => null,
@@ -37,8 +40,13 @@ vi.mock("./pages/OAuthCallback", () => ({
   default: () => <div data-testid="oauth-callback-page">OAuth Callback Page</div>,
 }));
 
+const dashboard = vi.hoisted(() => vi.fn());
+
 vi.mock("./pages/Dashboard", () => ({
-  default: () => <div data-testid="teacher-dashboard">Teacher Dashboard</div>,
+  default: () => {
+    dashboard();
+    return <div data-testid="teacher-dashboard">Teacher Dashboard</div>;
+  },
 }));
 vi.mock("./pages/MarkAttendance", () => ({
   default: () => <div data-testid="teacher-attendance">Mark Attendance</div>,
@@ -82,10 +90,12 @@ vi.mock("./students/pages/MarkWithQR", () => ({
 }));
 
 vi.mock("./pages/Parents/layouts/ParentDashboardLayout", async () => {
-  const { Outlet } = await import("react-router-dom");
+  const { Link, Outlet } = await import("react-router-dom");
   return {
     default: () => (
       <div data-testid="parent-layout">
+        <input aria-label="Layout draft" />
+        <Link to="/parent/academics">Academics</Link>
         <Outlet />
       </div>
     ),
@@ -165,6 +175,32 @@ describe("App route guards", () => {
       setAuth("teacher");
     });
 
+    it.each(["retry", "navigate"])("recovers from a failed route via %s", async (action) => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      dashboard.mockImplementation(() => {
+        throw new Error("private detail");
+      });
+      try {
+        renderAt("/dashboard");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Error loading component");
+        expect(screen.queryByText(/private detail/)).not.toBeInTheDocument();
+        const header = screen.getByTestId("header");
+        if (action === "retry") {
+          dashboard.mockReset();
+          fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+          expect(await screen.findByTestId("teacher-dashboard")).toBeInTheDocument();
+        } else {
+          fireEvent.click(header);
+          expect(await screen.findByTestId("teacher-reports")).toBeInTheDocument();
+        }
+        expect(screen.getByTestId("header")).toBe(header);
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      } finally {
+        dashboard.mockReset();
+        errors.mockRestore();
+      }
+    });
+
     it("allows access to teacher routes", async () => {
       renderAt("/dashboard");
       expect(await screen.findByTestId("teacher-dashboard")).toBeInTheDocument();
@@ -205,6 +241,17 @@ describe("App route guards", () => {
   describe("Parent user", () => {
     beforeEach(() => {
       setAuth("parent");
+    });
+
+    it("preserves a healthy parent layout when switching nested routes", async () => {
+      renderAt("/parent/dashboard");
+      await screen.findByTestId("parent-dashboard");
+      const draft = screen.getByLabelText("Layout draft");
+      fireEvent.change(draft, { target: { value: "unsaved" } });
+      fireEvent.click(screen.getByRole("link", { name: "Academics" }));
+      expect(await screen.findByText(/Academics View/)).toBeInTheDocument();
+      expect(screen.getByLabelText("Layout draft")).toHaveValue("unsaved");
+      expect(screen.getByTestId("parent-layout")).toContainElement(draft);
     });
 
     it("allows access to parent routes", async () => {
