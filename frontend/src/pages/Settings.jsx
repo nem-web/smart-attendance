@@ -17,7 +17,6 @@ import {
   Shield,
   Trash2,
   Share2,
-  Sparkles,
   TreePine,
 } from "lucide-react";
 import SettingsSidebar from "../components/SettingsSidebar";
@@ -1055,11 +1054,6 @@ export default function Settings() {
                     <p className="text-sm text-[var(--text-body)] opacity-90 mt-1">
                       {t('settings.credits.subtitle')}
                     </p>
-                  </div>
-                  <div className="flex gap-2">
-                    <button className="px-4 py-2 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-lg text-sm font-medium hover:bg-[var(--primary-hover)] flex items-center gap-2 shadow-sm transition cursor-pointer">
-                      <Sparkles size={16} /> {t('settings.credits.send_thanks')}
-                    </button>
                   </div>
                 </div>
 
