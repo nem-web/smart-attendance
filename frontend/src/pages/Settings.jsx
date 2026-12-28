@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Info,
   Sliders,
@@ -1063,6 +1063,7 @@ export default function Settings() {
                   </div>
                 </div>
 
+                <Link to="/contributors" className="inline-block mb-4 font-semibold text-[var(--primary)] underline">WOCS · {t("nav.contributors")}</Link>
                 {loadingContributors ? (
                   <div className="flex justify-center py-12">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--primary)]"></div>

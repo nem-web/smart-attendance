@@ -14,6 +14,7 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 
 # Routers
 from app.api.routes.auth import router as auth_router
+from app.api.routes.contributors import router as contributors_router
 from app.api.routes.students import router as student_router
 from app.api.routes.webauthn import router as webauthn_router
 from app.api.routes.attendance import router as attendance_router
@@ -209,6 +210,9 @@ def create_app() -> FastAPI:
     app.include_router(analytics_router, prefix="/api")
     app.include_router(exams_router, prefix="/api")
     app.include_router(health_router)
+    app.include_router(contributors_router, prefix="/api")
+    # The Vite and Vercel proxies strip /api before forwarding.
+    app.include_router(contributors_router, include_in_schema=False)
     app.include_router(holidays_router, prefix="/api")
     app.include_router(notifications_router, prefix="/api")
     app.include_router(qr_router, prefix="/api")
