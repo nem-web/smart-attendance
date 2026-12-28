@@ -55,13 +55,20 @@ Buffered live scans keep the server's school date at receipt across midnight.
    python -m scripts.reconcile_attendance --subject "$SUBJECT_ID"
    ```
 
-3. Review existing marks, candidate count, missing day summaries and conflicts.
-   The tool accepts explicit legacy attendanceRecords only when user and
-   date are known and counts agree. Existing durable marks take precedence.
-   Mixed periods, missing history, unpaired signed receipts and inconsistent
+3. Review existing marks, candidate count, legacy replacements, missing day
+   summaries, refused counter repairs, and conflicts. The tool accepts explicit
+   legacy `attendanceRecords`, `attendance_daily.marked`, unexpired
+   `attendance_logs`, and legacy `period=0` `attendance` rows only when user
+   and date are known and sources agree. Existing durable marks take
+   precedence, and `period > 0` records are never collapsed or deleted.
+   Mixed periods, missing history, unpaired signed receipts, and inconsistent
    totals require review. Exit 2 means the subject was skipped. Expired logs
-   and aggregate counters alone cannot recover individual marks. Resolve
-   discrepancies with the responsible teacher and recheck before rollout.
+   and aggregate counters alone cannot recover individual marks. Because the
+   current schema has no independent completeness boundary or enrollment-start
+   snapshot proving full lifetime coverage, `--repair-counters` conservatively
+   refuses to overwrite mismatched stored counters and reports a conflict for
+   teacher verification.
+   Resolve discrepancies with the responsible teacher and recheck before rollout.
 4. On a clean staging copy, run the same command with `--apply`. It validates
    again inside the transaction, inserts missing marks and missing summaries,
    and preserves existing history. Repeat the dry run. Expect zero candidates,

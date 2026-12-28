@@ -8,6 +8,11 @@ const socket = io(BASE_URL, {
   transports: ["websocket"],
   withCredentials: true,
   autoConnect: false,
+  auth: (cb) => {
+    const token =
+      typeof localStorage !== "undefined" ? localStorage.getItem("token") : null;
+    cb(token ? { token } : {});
+  },
 });
 
 export default socket;

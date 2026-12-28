@@ -9,7 +9,6 @@ from datetime import date
 
 from bson import ObjectId
 from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import UpdateOne
 
 from app.services.attendance_daily import save_daily_summary
 from app.services.attendance_ledger import counts, mark_document, mark_id
@@ -25,6 +24,7 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
         evidence = {}
         sources = {}
         existing = set()
+        legacy_rows_by_key = defaultdict(list)
         period_records = 0
 
         def add(student, day, present, source):
@@ -40,6 +40,8 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
             key = (student, day)
             if key in existing:
                 # Canonical period=0 records exist; never overwrite with legacy.
+                if evidence[key] != present:
+                    problems.add(f"Conflicting marks for {student} on {day}")
                 return
             if key in evidence and evidence[key] != present:
                 problems.add(f"Conflicting marks for {student} on {day}")
@@ -48,6 +50,7 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
             sources.setdefault(key, []).append(source)
 
         # 1. Existing attendance collection (canonical + legacy ObjectId + period > 0)
+        legacy_rows = []
         async for row in db.attendance.find(
             {"$or": [{"subject_id": subject}, {"class_id": subject}]}, session=session
         ):
@@ -64,7 +67,13 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
                 add(student, day, row.get("present"), "canonical")
                 existing.add((student, day))
             else:
-                add(student, day, row.get("present"), "attendance_legacy_id")
+                legacy_rows.append(row)
+
+        for row in legacy_rows:
+            student, day = row.get("student_id"), row.get("date")
+            add(student, day, row.get("present"), "attendance_legacy_id")
+            if student in roster and isinstance(day, str):
+                legacy_rows_by_key[(student, day)].append(row)
 
         # 2. Embedded attendanceRecords
         for student, entry in roster.items():
@@ -120,39 +129,28 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
         students = defaultdict(list)
         days = defaultdict(list)
         pending = []
+        legacy_replace_ids = []
         source_counts = defaultdict(int)
         for (student, day), present in evidence.items():
             students[student].append(present)
             days[day].append(present)
-            if (student, day) not in existing:
-                src_list = sources.get((student, day), ["backfill"])
+            key = (student, day)
+            if key not in existing:
+                src_list = sources.get(key, ["backfill"])
                 for s_name in src_list:
                     source_counts[s_name] += 1
-                pending.append(
-                    mark_document(
-                        subject, student, day, present, f"backfill:{src_list[0]}"
-                    )
+                doc = mark_document(
+                    subject, student, day, present, f"backfill:{src_list[0]}"
                 )
-
-        counter_mismatches = []
-        counter_updates = []
-        for student, entry in roster.items():
-            marks = students[student]
-            expected = counts(sum(marks), len(marks) - sum(marks))
-            att = entry.get("attendance", {})
-            if any(
-                att.get(k, 0) != expected[k] for k in ("present", "absent", "total")
-            ):
-                counter_mismatches.append(str(student))
-                if repair_counters:
-                    counter_updates.append(
-                        UpdateOne(
-                            {"_id": subject, "students.student_id": student},
-                            {"$set": {"students.$.attendance": {**att, **expected}}},
-                        )
-                    )
-                else:
-                    problems.add(f"History or counter mismatch for {student}")
+                for old_row in legacy_rows_by_key.get(key, []):
+                    legacy_replace_ids.append(old_row["_id"])
+                    if "created_at" in old_row and "created_at" not in doc:
+                        doc["created_at"] = old_row["created_at"]
+                pending.append(doc)
+            elif key in legacy_rows_by_key:
+                # Exact duplicate period=0 legacy row matching canonical mark.
+                for old_row in legacy_rows_by_key[key]:
+                    legacy_replace_ids.append(old_row["_id"])
 
         daily = (summary or {}).get("daily", {})
         aggregate_only_days = []
@@ -168,33 +166,55 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
             ):
                 problems.add(f"Unresolved daily summary on {day}")
 
+        counter_mismatches = []
+        refused_counter_repairs = []
+        for student, entry in roster.items():
+            marks = students[student]
+            expected = counts(sum(marks), len(marks) - sum(marks))
+            att = entry.get("attendance", {})
+            if any(
+                att.get(k, 0) != expected[k] for k in ("present", "absent", "total")
+            ):
+                counter_mismatches.append(str(student))
+                if repair_counters:
+                    refused_counter_repairs.append(str(student))
+                    problems.add(
+                        "Lifetime historical coverage cannot be proven without a "
+                        f"completeness contract; refusing counter repair for {student}"
+                    )
+                else:
+                    problems.add(f"History or counter mismatch for {student}")
+
         missing = sorted(days.keys() - daily.keys())
         report = {
             "subject": str(subject),
             "existing": len(existing),
             "period_records": period_records,
             "candidate_marks": len(pending),
+            "legacy_replaced": len(legacy_replace_ids),
             "sources": dict(source_counts),
             "missing_summaries": missing,
             "aggregate_only_days": sorted(aggregate_only_days),
             "counter_mismatches": sorted(counter_mismatches),
+            "refused_counter_repairs": sorted(refused_counter_repairs),
             "qr_review": sorted(qr_review),
             "conflicts": sorted(problems),
             "applied": False,
             "counters_repaired": False,
         }
-        if not apply or problems or not (pending or missing or counter_updates):
+        if not apply or problems or not (pending or legacy_replace_ids or missing):
             return report
 
         # A concurrent subject update retries the entire inspection.
         await db.subjects.update_one(
             {"_id": subject}, {"$inc": {"attendanceRevision": 1}}, session=session
         )
+        if legacy_replace_ids:
+            await db.attendance.delete_many(
+                {"_id": {"$in": legacy_replace_ids}, "period": 0}, session=session
+            )
         if pending:
             await db.attendance.insert_many(pending, session=session)
-        if counter_updates:
-            await db.subjects.bulk_write(counter_updates, session=session)
-            report["counters_repaired"] = True
         for day in missing:
             await save_daily_summary(
                 subject_id=subject,

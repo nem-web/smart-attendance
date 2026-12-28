@@ -101,15 +101,37 @@ async def handle_join_session(sid, data):
     Data: { sessionId, subjectId, latitude, longitude }
     """
     auth_user = _socket_users.get(sid)
-    if auth_user and auth_user.get("role") not in ("teacher", "admin"):
+    if not auth_user:
+        await sio.emit("scan_error", {"message": "Authentication required"}, room=sid)
+        return
+    if auth_user.get("role") not in ("teacher", "admin"):
         await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
         return
 
-    session_id = data.get("sessionId")
-    subject_id = data.get("subjectId")
+    session_id = data.get("sessionId") if isinstance(data, dict) else None
+    subject_id = data.get("subjectId") if isinstance(data, dict) else None
 
-    if not session_id:
+    if not session_id or not subject_id or not ObjectId.is_valid(str(subject_id)):
+        await sio.emit(
+            "scan_error", {"message": "Invalid session or subject ID"}, room=sid
+        )
         return
+
+    subject_oid = ObjectId(str(subject_id))
+    subject = await db.subjects.find_one(
+        {"_id": subject_oid}, {"professor_ids": 1, "teacher_id": 1}
+    )
+    if not subject:
+        await sio.emit("scan_error", {"message": "Subject not found"}, room=sid)
+        return
+
+    if auth_user.get("role") != "admin":
+        allowed_teachers = {str(pid) for pid in subject.get("professor_ids", [])}
+        if subject.get("teacher_id") is not None:
+            allowed_teachers.add(str(subject["teacher_id"]))
+        if str(auth_user["user_id"]) not in allowed_teachers:
+            await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+            return
 
     # Join room
     await sio.enter_room(sid, session_id)
@@ -119,13 +141,15 @@ async def handle_join_session(sid, data):
         session_locations[session_id] = {
             "lat": float(data["latitude"]),
             "lon": float(data["longitude"]),
-            "subjectId": subject_id,
+            "subjectId": str(subject_oid),
+            "teacher_id": str(auth_user["user_id"]),
         }
-    elif subject_id:
+    else:
         session_locations[session_id] = {
             "lat": 0.0,
             "lon": 0.0,
-            "subjectId": subject_id,
+            "subjectId": str(subject_oid),
+            "teacher_id": str(auth_user["user_id"]),
         }
 
     # Initialize buffer for this session if not exists
@@ -504,14 +528,44 @@ async def handle_end_session(sid, data):
     Data: { sessionId }
     """
     auth_user = _socket_users.get(sid)
-    if auth_user and auth_user.get("role") not in ("teacher", "admin"):
+    if not auth_user:
+        await sio.emit("scan_error", {"message": "Authentication required"}, room=sid)
+        return
+    if auth_user.get("role") not in ("teacher", "admin"):
         await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
         return
 
-    session_id = data.get("sessionId")
-    if session_id:
-        logger.info(f"end_session requested for {session_id} by {sid}")
-        await stop_and_save_session(session_id)
+    session_id = data.get("sessionId") if isinstance(data, dict) else None
+    if not session_id:
+        return
+
+    session_info = session_locations.get(session_id)
+    if not session_info:
+        await sio.emit("scan_error", {"message": "Session not found"}, room=sid)
+        return
+
+    if auth_user.get("role") != "admin":
+        subject_id = session_info.get("subjectId")
+        owner_id = session_info.get("teacher_id")
+        if subject_id and ObjectId.is_valid(str(subject_id)):
+            subject = await db.subjects.find_one(
+                {"_id": ObjectId(str(subject_id))},
+                {"professor_ids": 1, "teacher_id": 1},
+            )
+            allowed_teachers = {
+                str(pid) for pid in (subject or {}).get("professor_ids", [])
+            }
+            if subject and subject.get("teacher_id") is not None:
+                allowed_teachers.add(str(subject["teacher_id"]))
+            if str(auth_user["user_id"]) not in allowed_teachers:
+                await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+                return
+        elif owner_id and str(auth_user["user_id"]) != str(owner_id):
+            await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+            return
+
+    logger.info(f"end_session requested for {session_id} by {sid}")
+    await stop_and_save_session(session_id)
 
 
 async def _save_buffer(session_id):

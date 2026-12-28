@@ -57,6 +57,9 @@ async def test_export_csv_logic():
         ]
     )
     mock_db.attendance_daily.find_one = AsyncMock(return_value=None)
+    mock_db.attendance_logs.find.return_value = MagicMock(
+        to_list=AsyncMock(return_value=[])
+    )
 
     # Mock Users Find (Cursor)
     mock_user = {

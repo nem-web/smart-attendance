@@ -333,3 +333,156 @@ async def test_buffered_scan_audit(db, roster, monkeypatch):
     assert event["isProxy"] is True and event["present"] is False
     assert event["distance"] == 125.75
     assert (event["latitude"], event["longitude"]) == (1.25, 2.5)
+
+
+async def test_reconcile_replaces_legacy_period_zero_and_preserves_nonzero_periods(
+    client, db, roster
+):
+    from scripts.reconcile_attendance import reconcile
+
+    subject, student, _, _ = roster
+    legacy_id = ObjectId()
+    period1_id = ObjectId()
+    await db.attendance.insert_many(
+        [
+            {
+                "_id": legacy_id,
+                "subject_id": subject,
+                "class_id": subject,
+                "student_id": student,
+                "date": "2026-01-01",
+                "period": 0,
+                "present": True,
+            },
+            {
+                "_id": period1_id,
+                "subject_id": subject,
+                "class_id": subject,
+                "student_id": student,
+                "date": "2026-01-01",
+                "period": 1,
+                "present": False,
+            },
+        ]
+    )
+    await db.subjects.update_one(
+        {"_id": subject},
+        {"$set": {"students.0.attendance": {"present": 1, "absent": 0, "total": 1}}},
+    )
+
+    dry = await reconcile(db, subject, apply=False)
+    assert dry["legacy_replaced"] == 1
+    assert dry["candidate_marks"] == 1
+    assert dry["period_records"] == 1
+    assert await db.attendance.find_one({"_id": legacy_id}) is not None
+
+    applied = await reconcile(db, subject, apply=True)
+    assert applied["applied"] is True
+    assert applied["legacy_replaced"] == 1
+    assert await db.attendance.find_one({"_id": legacy_id}) is None
+    assert await db.attendance.find_one({"_id": period1_id}) is not None
+    assert (
+        await db.attendance.find_one({"_id": f"day:{subject}:{student}:2026-01-01"})
+    )["present"] is True
+
+    # Rerun is idempotent
+    again = await reconcile(db, subject, apply=True)
+    assert again["applied"] is False
+    assert again["legacy_replaced"] == 0
+
+    # record_marks can now update that day cleanly
+    await confirm(client, roster, False, "2026-01-01")
+    await check_totals(client, db, roster, 0, 1)
+
+
+async def test_reconcile_transaction_failure_restores_legacy_row(
+    db, roster, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from scripts import reconcile_attendance as rec
+
+    subject, student, _, _ = roster
+    legacy_id = ObjectId()
+    await db.attendance.insert_one(
+        {
+            "_id": legacy_id,
+            "subject_id": subject,
+            "class_id": subject,
+            "student_id": student,
+            "date": "2026-01-01",
+            "period": 0,
+            "present": True,
+        }
+    )
+    await db.subjects.update_one(
+        {"_id": subject},
+        {"$set": {"students.0.attendance": {"present": 1, "absent": 0, "total": 1}}},
+    )
+    monkeypatch.setattr(
+        rec, "save_daily_summary", AsyncMock(side_effect=RuntimeError("abort txn"))
+    )
+    with pytest.raises(RuntimeError, match="abort txn"):
+        await rec.reconcile(db, subject, apply=True)
+
+    # Original legacy row must still exist and canonical row must not
+    assert await db.attendance.find_one({"_id": legacy_id}) is not None
+    assert (
+        await db.attendance.find_one({"_id": f"day:{subject}:{student}:2026-01-01"})
+        is None
+    )
+
+
+async def test_reconcile_counter_repair_preserves_db_counters_without_completeness_proof(
+    db, roster
+):
+    from scripts.reconcile_attendance import reconcile
+
+    subject, student, _, _ = roster
+    # Case 1: Incomplete history (aggregate-only day) must preserve existing counter in DB
+    await db.subjects.update_one(
+        {"_id": subject},
+        {"$set": {"students.0.attendance": {"present": 7, "absent": 2, "total": 9}}},
+    )
+    await db.attendance_daily.insert_one(
+        {
+            "subjectId": subject,
+            "daily": {"2025-12-01": {"present": 1, "absent": 0, "total": 1}},
+        }
+    )
+    refused = await reconcile(db, subject, apply=True, repair_counters=True)
+    assert refused["applied"] is False
+    assert refused["counters_repaired"] is False
+    assert refused["refused_counter_repairs"] == [str(student)]
+    doc = await db.subjects.find_one({"_id": subject})
+    assert doc["students"][0]["attendance"] == {"present": 7, "absent": 2, "total": 9}
+
+    # Case 2: Stored {present: 4, absent: 1, total: 5} with 6 available records (5P, 1A)
+    # must still refuse repair and preserve DB counters because no completeness contract exists.
+    await db.attendance_daily.delete_many({})
+    await db.subjects.update_one(
+        {"_id": subject},
+        {
+            "$set": {
+                "students.0.attendance": {"present": 4, "absent": 1, "total": 5},
+                "students.0.attendanceRecords": [
+                    {
+                        "date": f"2026-01-{i + 1:02d}",
+                        "status": "Present" if i < 5 else "Absent",
+                    }
+                    for i in range(6)
+                ],
+            }
+        },
+    )
+    refused_up = await reconcile(db, subject, apply=True, repair_counters=True)
+    assert refused_up["applied"] is False
+    assert refused_up["counters_repaired"] is False
+    assert refused_up["refused_counter_repairs"] == [str(student)]
+    assert any("completeness contract" in c for c in refused_up["conflicts"])
+    doc_after = await db.subjects.find_one({"_id": subject})
+    assert doc_after["students"][0]["attendance"] == {
+        "present": 4,
+        "absent": 1,
+        "total": 5,
+    }

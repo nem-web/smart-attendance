@@ -180,8 +180,9 @@ async def apply_date_range(
 
     doc = await target_db.attendance_daily.find_one({"subjectId": subject["_id"]}) or {}
     resolved: dict[tuple, bool] = {}
-    covered_days: set[str] = set(canonical_days)
+    marked_days: set[str] = set()
 
+    # 2. Legacy attendance_daily.marked (explicit present/absent arrays per student/day)
     for day, ids in doc.get("marked", {}).items():
         if not in_range(day):
             continue
@@ -192,25 +193,29 @@ async def apply_date_range(
             resolved[(sid, day)] = True
         for sid in a_set - both:
             resolved[(sid, day)] = False
-        covered_days.add(day)
+        marked_days.add(day)
 
-    enrolled = {s["student_id"] for s in subject.get("students", [])}
-    missing = {day for day in doc.get("daily", {}) if in_range(day)} - covered_days
-    if missing:
-        logs = target_db.attendance_logs.find(
-            {"subjectId": subject["_id"], "date": {"$in": sorted(missing)}}
-        )
-        for log in await logs.to_list(length=None):
-            day = log["date"]
-            present_ids = {
-                s["studentId"] for s in log.get("students", []) if not s.get("isProxy")
-            }
-            for sid in enrolled:
-                resolved[(sid, day)] = sid in present_ids
-            missing.discard(day)
+    # 3. Unexpired attendance_logs for any remaining missing (student, day) entries.
+    # Never infer absent status solely because a student is missing from a partial log.
+    log_days: set[str] = set()
+    logs = target_db.attendance_logs.find({"subjectId": subject["_id"], "date": bounds})
+    for log in await logs.to_list(length=None):
+        day = log.get("date")
+        if not day or not in_range(day):
+            continue
+        log_days.add(day)
+        for scan in log.get("students", []):
+            sid = scan.get("studentId")
+            if sid is None or (sid, day) in resolved or (sid, day) in canonical:
+                continue
+            is_present = not (bool(scan.get("isProxy")) or scan.get("present") is False)
+            resolved[(sid, day)] = is_present
 
-    # Canonical records always take precedence over legacy fallbacks.
+    # Canonical records always take precedence per (student, day).
     resolved.update(canonical)
+
+    covered_days = canonical_days | marked_days | log_days
+    missing = {day for day in doc.get("daily", {}) if in_range(day)} - covered_days
 
     for student in subject.get("students", []):
         sid = student["student_id"]
