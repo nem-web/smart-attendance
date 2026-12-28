@@ -14,3 +14,17 @@ export const getTodaySchedule = async () => {
   const res = await api.get("/schedule/today");
   return res.data;
 };
+
+export const previewCalendarImport = async (file) => {
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await api.post("/schedule/import/preview", formData, {
+    headers: { "Content-Type": "multipart/form-data" },
+  });
+  return res.data;
+};
+
+export const confirmCalendarImport = async (payload) => {
+  const res = await api.post("/schedule/import/confirm", payload);
+  return res.data;
+};

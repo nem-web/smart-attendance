@@ -24,6 +24,7 @@ from app.api.routes.holidays import router as holidays_router
 from app.api.routes.notifications import router as notifications_router
 from app.api.routes.qr import qr_router, qr_attendance_router
 from app.api.routes.reports import router as reports_router
+from app.api.routes.calendar_import import router as calendar_import_router
 from app.api.routes.schedule import router as schedule_router
 from app.api.routes.teacher_settings import router as teacher_settings_router
 
@@ -209,6 +210,7 @@ def create_app() -> FastAPI:
     app.include_router(qr_router, prefix="/api")
     app.include_router(qr_attendance_router, prefix="/api")
     app.include_router(reports_router, prefix="/api")
+    app.include_router(calendar_import_router, prefix="/api")
     app.include_router(schedule_router, prefix="/api")
     app.include_router(teacher_settings_router, prefix="/api")
 
