@@ -486,3 +486,43 @@ async def test_reconcile_counter_repair_preserves_db_counters_without_completene
         "absent": 1,
         "total": 5,
     }
+
+
+async def test_socket_409_retains_scan_until_reconciled_then_retries_once(
+    db, roster, monkeypatch
+):
+    from app.services import attendance_socket_service as sockets
+
+    subject, student, _, _ = roster
+    # Unreconciled daily summary triggers 409 in record_marks
+    await db.attendance_daily.insert_one(
+        {
+            "subjectId": subject,
+            "daily": {"2026-01-05": {"present": 1, "absent": 0, "total": 1}},
+        }
+    )
+    scan_data = {
+        "subjectId": str(subject),
+        "studentId": str(student),
+        "schoolDay": "2026-01-05",
+        "isProxy": False,
+    }
+    monkeypatch.setitem(sockets.active_sessions, "s409", [scan_data])
+    monkeypatch.setitem(
+        sockets.session_locations,
+        "s409",
+        {"subjectId": str(subject), "lat": 0, "lon": 0},
+    )
+
+    first = await sockets.stop_and_save_session("s409")
+    assert first["message"] == "Session not saved"
+    assert first["status_code"] == 409
+    assert sockets.active_sessions["s409"] == [scan_data]
+    assert await db.attendance.count_documents({}) == 0
+
+    # Clear legacy blocker, retry succeeds once and clears buffer
+    await db.attendance_daily.delete_many({})
+    second = await sockets.stop_and_save_session("s409")
+    assert second["message"] == "Session closed"
+    assert "s409" not in sockets.active_sessions
+    assert await db.attendance.count_documents({}) == 1

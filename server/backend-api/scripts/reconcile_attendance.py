@@ -39,8 +39,9 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
                 return
             key = (student, day)
             if key in existing:
-                # Canonical period=0 records exist; never overwrite with legacy.
-                if evidence[key] != present:
+                # Canonical period=0 records are authoritative; never overwrite them.
+                # Audit logs are history and may contain earlier superseded scans.
+                if source != "attendance_logs" and evidence[key] != present:
                     problems.add(f"Conflicting marks for {student} on {day}")
                 return
             if key in evidence and evidence[key] != present:
@@ -103,15 +104,33 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
             for sid in a_set - p_set:
                 add(sid, day, False, "attendance_daily.marked")
 
-        # 4. Unexpired attendance_logs (present scans only; never infer absent)
+        # 4. Unexpired attendance_logs (respect explicit `present`; latest event wins)
+        log_latest = {}
+        seq = 0
         async for log in db.attendance_logs.find(
             {"subjectId": subject}, session=session
         ):
             day = log.get("date")
             for scan in log.get("students", []):
+                seq += 1
                 sid = scan.get("studentId")
-                if sid is not None:
-                    add(sid, day, not bool(scan.get("isProxy")), "attendance_logs")
+                if sid is None:
+                    continue
+                if "present" in scan:
+                    val = scan["present"]
+                    present_val = val if isinstance(val, bool) else None
+                else:
+                    present_val = not bool(scan.get("isProxy"))
+                order_key = (str(scan.get("scanTime") or ""), seq)
+                key = (sid, day)
+                if key not in log_latest or order_key > log_latest[key][0]:
+                    log_latest[key] = (order_key, present_val)
+
+        for (sid, day), (_, present_val) in log_latest.items():
+            # Durable sources (canonical, legacy_id, attendanceRecords, marked) win.
+            if (sid, day) in existing or (sid, day) in evidence:
+                continue
+            add(sid, day, present_val, "attendance_logs")
 
         # 5. Signed QR receipts (review only unless already backed by canonical mark)
         qr_review = []

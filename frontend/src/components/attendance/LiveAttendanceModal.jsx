@@ -43,12 +43,31 @@ const formatTimeAgo = (timestamp) => {
     return new Date(timestamp).toLocaleDateString();
 };
 
-export default function LiveAttendanceModal({ sessionId, subjectId, onClose, subjectName = "Attendance Session", initialLocation = null }) {
+export default function LiveAttendanceModal({
+  sessionId,
+  subjectId,
+  onClose,
+  subjectName = "Attendance Session",
+  initialLocation = null,
+  endSessionTimeoutMs = 8000,
+}) {
   const [scannedStudents, setScannedStudents] = useState([]);
   const [allStudents, setAllStudents] = useState([]);
   const [teacherLocation, setTeacherLocation] = useState(initialLocation);
   const [activeTab, setActiveTab] = useState("Present");
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState(null);
+  const flushStorageKey = `live_attendance_flushed_${sessionId}`;
   const isMounted = React.useRef(true);
+  const isSavingRef = React.useRef(false);
+  const socketFlushedRef = React.useRef((() => {
+    try {
+      return typeof window !== "undefined" &&
+        window.sessionStorage?.getItem(flushStorageKey) === "1";
+    } catch {
+      return false;
+    }
+  })());
 
   // Timer state for QR refresh
   const [timeLeft, setTimeLeft] = useState(60);
@@ -134,14 +153,54 @@ export default function LiveAttendanceModal({ sessionId, subjectId, onClose, sub
     };
 
     const onStudentScanned = (data) => {
+      if (!data) return;
+      const studentId = data.student?.id ?? data.studentId;
+      const studentRoll = data.student?.roll ?? "";
+      const normalized = {
+        ...data,
+        student: {
+          id: studentId,
+          name: data.student?.name || "Unknown",
+          roll: studentRoll,
+        },
+        is_proxy_suspected:
+          data.is_proxy_suspected !== undefined
+            ? data.is_proxy_suspected
+            : Boolean(data.isProxy),
+      };
       setScannedStudents((prev) => {
-        if (prev.some(s => s.student.roll === data.student.roll)) return prev;
-        return [data, ...prev];
+        const duplicate = prev.some((s) => {
+          if (studentId && s.student?.id) {
+            return s.student.id === studentId;
+          }
+          return Boolean(studentRoll) && s.student?.roll === studentRoll;
+        });
+        if (duplicate) return prev;
+        return [normalized, ...prev];
       });
+    };
+
+    const onSessionSaveError = (err) => {
+      if (!isMounted.current || isSavingRef.current) return;
+      const msg =
+        err?.details ||
+        err?.message ||
+        "Some scans are still pending reconciliation.";
+      setSaveError(msg);
+      toast.error(msg);
+    };
+
+    const onScanError = (err) => {
+      if (!isMounted.current || isSavingRef.current) return;
+      if (err?.message) {
+        toast.error(err.message);
+      }
     };
 
     socket.on("connect", onConnect);
     socket.on("student_scanned", onStudentScanned);
+    socket.on("session_save_error", onSessionSaveError);
+    socket.on("scan_error", onScanError);
 
     if (socket.connected) {
       onConnect();
@@ -159,77 +218,174 @@ export default function LiveAttendanceModal({ sessionId, subjectId, onClose, sub
     return () => {
       socket.off("connect", onConnect);
       socket.off("student_scanned", onStudentScanned);
+      socket.off("session_save_error", onSessionSaveError);
+      socket.off("scan_error", onScanError);
       window.removeEventListener('beforeunload', handleBeforeUnload);
     };
   }, [sessionId, subjectId, teacherLocation]);
 
+  const emitEndSessionWithAck = () =>
+    new Promise((resolve) => {
+      if (!socket.connected) {
+        resolve({ ok: true, status: "disconnected_skip" });
+        return;
+      }
+
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.off("disconnect", onDisconnect);
+        resolve(res);
+      };
+
+      const onDisconnect = () => {
+        finish({
+          ok: false,
+          status: "disconnected",
+          details: "Connection lost while saving session. Please retry.",
+        });
+      };
+
+      const timer = setTimeout(() => {
+        finish({
+          ok: false,
+          status: "timeout",
+          details: "Timed out waiting for session save confirmation. Please retry.",
+        });
+      }, endSessionTimeoutMs);
+
+      socket.on("disconnect", onDisconnect);
+      socket.emit("end_session", { sessionId }, (ack) => {
+        finish(ack || { ok: false, status: "error", details: "Session save failed." });
+      });
+    });
+
   const handleStopAndSave = async () => {
-    if (socket.connected) {
-        socket.emit("end_session", { sessionId });
-    }
-    
+    if (isSavingRef.current) return;
+    isSavingRef.current = true;
+    setIsSaving(true);
+    setSaveError(null);
+
     const toastId = toast.loading("Saving attendance data...");
-    
+
     try {
-        // Calculate present and absent students
-        const presentStudents = [];
-        const absentStudents = [];
-
-        allStudents.forEach((student) => {
-            const studentId = student.student_id || student.id;
-            const scan = scannedStudents.find(s => s.student.roll === student.roll || s.student.id === studentId);
-            let isProxy = false;
-
-            if (scan) {
-                if (scan.is_proxy_suspected !== undefined) {
-                    isProxy = scan.is_proxy_suspected;
-                } else if (teacherLocation && scan.location) {
-                    const lat = scan.location.lat || scan.location.latitude;
-                    const lon = scan.location.lon || scan.location.lng || scan.location.longitude;
-                    if (lat && lon) {
-                        const distance = calculateDistance(
-                            teacherLocation.latitude, 
-                            teacherLocation.longitude,
-                            lat,
-                            lon
-                        );
-                        if (distance > 50) isProxy = true;
-                    }
-                }
-            }
-
-            if (scan && !isProxy) {
-                presentStudents.push(studentId);
-            } else {
-                absentStudents.push(studentId);
-            }
-        });
-
-        // Call API to confirm attendance
-        const api = (await import("../../api/axiosClient")).default;
-        await api.post("/attendance/confirm", {
-            subject_id: subjectId,
-            date: toLocalDate(),
-            present_students: presentStudents,
-            absent_students: absentStudents
-        });
-
-        if (isMounted.current) {
-            toast.success("Session saved successfully!", { id: toastId });
-            onClose();
+      if (!socketFlushedRef.current && socket.connected) {
+        const ack = await emitEndSessionWithAck();
+        if (!ack || ack.ok === false || ack.message === "Session not saved") {
+          const isPending =
+            ack?.status === "reconciliation_pending" || ack?.status_code === 409;
+          const errMsg = isPending
+            ? `Some scans are still pending reconciliation (${ack?.pending ?? 1} pending). Resolve the conflict and retry.`
+            : ack?.details || ack?.message || "Failed to flush live scans. Please retry.";
+          if (isMounted.current) {
+            setSaveError(errMsg);
+          }
+          toast.error(errMsg, { id: toastId });
+          return;
         }
+        socketFlushedRef.current = true;
+        try {
+          window.sessionStorage?.setItem(flushStorageKey, "1");
+        } catch {
+          // Ignore storage errors
+        }
+      }
+
+      // Calculate present and absent students
+      const presentStudents = [];
+      const absentStudents = [];
+
+      allStudents.forEach((student) => {
+        const studentId = student.student_id || student.id;
+        const scan = scannedStudents.find(
+          (s) =>
+            (studentId && s.student?.id === studentId) ||
+            (Boolean(student.roll) && s.student?.roll === student.roll)
+        );
+        let isProxy = false;
+
+        if (scan) {
+          if (scan.is_proxy_suspected !== undefined) {
+            isProxy = scan.is_proxy_suspected;
+          } else if (teacherLocation && scan.location) {
+            const lat = scan.location.lat || scan.location.latitude;
+            const lon =
+              scan.location.lon || scan.location.lng || scan.location.longitude;
+            if (lat && lon) {
+              const distance = calculateDistance(
+                teacherLocation.latitude,
+                teacherLocation.longitude,
+                lat,
+                lon
+              );
+              if (distance > 50) isProxy = true;
+            }
+          }
+        }
+
+        if (scan && !isProxy) {
+          presentStudents.push(studentId);
+        } else {
+          absentStudents.push(studentId);
+        }
+      });
+
+      // Call API to confirm attendance
+      const api = (await import("../../api/axiosClient")).default;
+      await api.post("/attendance/confirm", {
+        subject_id: subjectId,
+        date: toLocalDate(),
+        present_students: presentStudents,
+        absent_students: absentStudents,
+        preserve_existing_present: true,
+      });
+
+      try {
+        window.sessionStorage?.removeItem(flushStorageKey);
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (isMounted.current) {
+        toast.success("Session saved successfully!", { id: toastId });
+        onClose();
+      }
     } catch (error) {
-        console.error("Failed to save session:", error);
-        toast.error("Failed to save session. Please try again.", { id: toastId });
+      console.error("Failed to save session:", error);
+      if (isMounted.current) {
+        setSaveError("Failed to confirm attendance. Please retry.");
+      }
+      toast.error("Failed to save session. Please try again.", { id: toastId });
+    } finally {
+      isSavingRef.current = false;
+      if (isMounted.current) {
+        setIsSaving(false);
+      }
     }
   };
   
   const handleMinimize = () => {
+    if (isSavingRef.current) return;
+    if (saveError) {
+      toast.error("Pending scans remain. Please retry save before closing.");
+      return;
+    }
     // TODO: Implement true minimize (keep socket alive in background)
     // For now, we will just toast and close, but in full app this should dock.
     toast("Minimizing session...", { icon: 'ℹ️' });
     onClose(); 
   }
+
+  const handleCloseAttempt = () => {
+    if (isSavingRef.current) return;
+    if (saveError) {
+      toast.error("Pending scans remain. Please retry save before closing.");
+      return;
+    }
+    onClose();
+  };
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm p-0 md:p-4 animate-in fade-in duration-200 font-sans">
@@ -251,8 +407,10 @@ export default function LiveAttendanceModal({ sessionId, subjectId, onClose, sub
             </div>
           </div>
           <button 
-            onClick={onClose}
-            className="p-1.5 hover:bg-[var(--bg-secondary)] rounded-full text-[var(--text-body)]/60 hover:text-[var(--text-body)] transition-colors"
+            onClick={handleCloseAttempt}
+            disabled={isSaving}
+            aria-label="Close modal"
+            className="p-1.5 hover:bg-[var(--bg-secondary)] rounded-full text-[var(--text-body)]/60 hover:text-[var(--text-body)] disabled:opacity-50 transition-colors"
           >
             <X size={20} />
           </button>
@@ -507,6 +665,14 @@ export default function LiveAttendanceModal({ sessionId, subjectId, onClose, sub
         </div>
 
         {/* Footer */}
+        {saveError && (
+            <div
+                role="alert"
+                className="px-6 py-2.5 bg-[var(--danger)]/10 border-t border-[var(--danger)]/30 text-[var(--danger)] text-xs font-semibold"
+            >
+                {saveError}
+            </div>
+        )}
         <div className="px-6 py-4 border-t border-[var(--border-color)] bg-[var(--bg-card)] flex flex-col sm:flex-row justify-between items-center gap-4 z-20">
             <div className="text-center sm:text-left">
                  <p className="font-bold text-[var(--text-main)] text-sm">Stop & save to lock this session.</p>
@@ -515,15 +681,17 @@ export default function LiveAttendanceModal({ sessionId, subjectId, onClose, sub
             <div className="flex gap-3 w-full sm:w-auto">
                 <button 
                     onClick={handleMinimize}
-                    className="flex-1 sm:flex-none justify-center px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-[var(--text-body)] font-bold hover:opacity-80 transition flex items-center gap-2 text-sm"
+                    disabled={isSaving}
+                    className="flex-1 sm:flex-none justify-center px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-[var(--text-body)] font-bold hover:opacity-80 disabled:opacity-50 transition flex items-center gap-2 text-sm"
                 >
                     <Minimize2 size={16} /> Minimize
                 </button>
                 <button 
                     onClick={handleStopAndSave}
-                    className="flex-1 sm:flex-none justify-center px-5 py-2 rounded-lg bg-[var(--danger)] text-white font-bold hover:opacity-90 transition shadow-lg shadow-[var(--danger)]/20 flex items-center gap-2 text-sm"
+                    disabled={isSaving}
+                    className="flex-1 sm:flex-none justify-center px-5 py-2 rounded-lg bg-[var(--danger)] text-white font-bold hover:opacity-90 disabled:opacity-50 transition shadow-lg shadow-[var(--danger)]/20 flex items-center gap-2 text-sm"
                 >
-                    <StopCircle size={16} /> Stop & save
+                    <StopCircle size={16} /> {isSaving ? "Saving..." : saveError ? "Retry save" : "Stop & save"}
                 </button>
             </div>
         </div>
@@ -537,4 +705,6 @@ LiveAttendanceModal.propTypes = {
   subjectId: PropTypes.string.isRequired,
   onClose: PropTypes.func.isRequired,
   subjectName: PropTypes.string,
+  initialLocation: PropTypes.object,
+  endSessionTimeoutMs: PropTypes.number,
 };

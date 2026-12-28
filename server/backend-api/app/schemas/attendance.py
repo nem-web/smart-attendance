@@ -22,6 +22,7 @@ class AttendanceConfirm(BaseModel):
     date: Optional[Date] = None
     present_students: List[str]
     absent_students: List[str]
+    preserve_existing_present: bool = False
 
 
 class QRAttendanceRequest(BaseModel):

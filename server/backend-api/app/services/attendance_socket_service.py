@@ -1,4 +1,7 @@
+import asyncio
+from contextlib import asynccontextmanager
 from http.cookies import SimpleCookie
+from itertools import count
 import logging
 import time
 from datetime import datetime
@@ -43,6 +46,37 @@ _MIN_FRAME_INTERVAL = 0.5  # ~2 FPS per client
 
 # Authenticated socket identities captured at handshake (cookie/header/auth)
 _socket_users: Dict[str, Dict[str, Any]] = {}
+
+# Per-session lock serializing buffer flushes, joins, and stop_and_save_session
+_session_save_locks: Dict[str, asyncio.Lock] = {}
+_session_lock_refs: Dict[str, int] = {}
+_session_generations: Dict[str, int] = {}
+_generation_counter = count(1)
+
+
+@asynccontextmanager
+async def _acquire_session_lock(session_id: str):
+    lock = _session_save_locks.get(session_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _session_save_locks[session_id] = lock
+    _session_lock_refs[session_id] = _session_lock_refs.get(session_id, 0) + 1
+    try:
+        async with lock:
+            yield
+    finally:
+        remaining = _session_lock_refs.get(session_id, 1) - 1
+        if remaining <= 0:
+            _session_lock_refs.pop(session_id, None)
+            if (
+                not active_sessions.get(session_id)
+                and session_id not in session_locations
+                and _session_save_locks.get(session_id) is lock
+            ):
+                _session_save_locks.pop(session_id, None)
+                _session_generations.pop(session_id, None)
+        else:
+            _session_lock_refs[session_id] = remaining
 
 
 def _extract_token(environ, auth=None, data=None) -> str | None:
@@ -133,28 +167,28 @@ async def handle_join_session(sid, data):
             await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
             return
 
-    # Join room
-    await sio.enter_room(sid, session_id)
-
-    # Store teacher location and subject mapping
     if "latitude" in data and "longitude" in data:
-        session_locations[session_id] = {
-            "lat": float(data["latitude"]),
-            "lon": float(data["longitude"]),
-            "subjectId": str(subject_oid),
-            "teacher_id": str(auth_user["user_id"]),
-        }
+        lat = float(data["latitude"])
+        lon = float(data["longitude"])
     else:
+        lat = 0.0
+        lon = 0.0
+
+    async with _acquire_session_lock(session_id):
+        await sio.enter_room(sid, session_id)
+
+        if session_id not in session_locations and session_id not in active_sessions:
+            _session_generations[session_id] = next(_generation_counter)
+
         session_locations[session_id] = {
-            "lat": 0.0,
-            "lon": 0.0,
+            "lat": lat,
+            "lon": lon,
             "subjectId": str(subject_oid),
             "teacher_id": str(auth_user["user_id"]),
         }
 
-    # Initialize buffer for this session if not exists
-    if session_id not in active_sessions:
-        active_sessions[session_id] = []
+        if session_id not in active_sessions:
+            active_sessions[session_id] = []
 
     logger.info(f"Teacher {sid} joined session {session_id} for subject {subject_id}")
     await sio.emit("session_joined", {"sessionId": session_id}, room=sid)
@@ -274,10 +308,30 @@ async def handle_scan_qr(sid, data):
         active_sessions[session_id].append(scan_data)
 
     # 4. Emit event to room (Teacher receives this)
-    await sio.emit("student_scanned", scan_data, room=session_id)
+    student_info = await db.students.find_one(
+        {"userId": ObjectId(str(student_id))}, {"name": 1, "roll": 1}
+    )
+    student_payload = {
+        "id": str(student_id),
+        "name": student_info.get("name", "Unknown") if student_info else "Unknown",
+        "roll": student_info.get("roll", "") if student_info else "",
+    }
+    await sio.emit(
+        "student_scanned",
+        {
+            **scan_data,
+            "student": student_payload,
+            "is_proxy_suspected": is_proxy,
+        },
+        room=session_id,
+    )
 
-    # Acknowledge to student
-    await sio.emit("scan_ack", {"status": "recorded", "isProxy": is_proxy}, room=sid)
+    # Acknowledge to student that scan is queued in session buffer (not yet persisted)
+    await sio.emit(
+        "scan_ack",
+        {"status": "queued", "buffered": True, "isProxy": is_proxy},
+        room=sid,
+    )
 
 
 @sio.on("process_frame")
@@ -530,19 +584,40 @@ async def handle_end_session(sid, data):
     auth_user = _socket_users.get(sid)
     if not auth_user:
         await sio.emit("scan_error", {"message": "Authentication required"}, room=sid)
-        return
+        return {
+            "ok": False,
+            "status": "error",
+            "message": "Authentication required",
+            "status_code": 401,
+        }
     if auth_user.get("role") not in ("teacher", "admin"):
         await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
-        return
+        return {
+            "ok": False,
+            "status": "error",
+            "message": "Forbidden",
+            "status_code": 403,
+        }
 
     session_id = data.get("sessionId") if isinstance(data, dict) else None
     if not session_id:
-        return
+        return {
+            "ok": False,
+            "status": "error",
+            "message": "Session ID is required",
+            "status_code": 400,
+        }
 
     session_info = session_locations.get(session_id)
     if not session_info:
         await sio.emit("scan_error", {"message": "Session not found"}, room=sid)
-        return
+        return {
+            "ok": False,
+            "status": "error",
+            "message": "Session not found",
+            "status_code": 404,
+        }
+    expected_generation = _session_generations.get(session_id)
 
     if auth_user.get("role") != "admin":
         subject_id = session_info.get("subjectId")
@@ -559,16 +634,52 @@ async def handle_end_session(sid, data):
                 allowed_teachers.add(str(subject["teacher_id"]))
             if str(auth_user["user_id"]) not in allowed_teachers:
                 await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
-                return
+                return {
+                    "ok": False,
+                    "status": "error",
+                    "message": "Forbidden",
+                    "status_code": 403,
+                }
         elif owner_id and str(auth_user["user_id"]) != str(owner_id):
             await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
-            return
+            return {
+                "ok": False,
+                "status": "error",
+                "message": "Forbidden",
+                "status_code": 403,
+            }
+
+    if _session_generations.get(session_id) != expected_generation:
+        return {
+            "ok": False,
+            "status": "superseded",
+            "message": "Session already closed",
+            "details": "Session was replaced by a newer lifecycle.",
+            "pending": 0,
+        }
 
     logger.info(f"end_session requested for {session_id} by {sid}")
-    await stop_and_save_session(session_id)
+    result = await stop_and_save_session(session_id)
+    if isinstance(result, dict) and not result.get("ok"):
+        await sio.emit("session_save_error", result, room=sid)
+        await sio.emit(
+            "scan_error",
+            {"message": result.get("details") or "Session not saved", **result},
+            room=sid,
+        )
+    return result
 
 
-async def _save_buffer(session_id):
+async def _save_buffer(session_id, expected_generation=None):
+    if expected_generation is None:
+        expected_generation = _session_generations.get(session_id)
+    async with _acquire_session_lock(session_id):
+        if _session_generations.get(session_id) != expected_generation:
+            return 0
+        return await _save_buffer_unlocked(session_id)
+
+
+async def _save_buffer_unlocked(session_id):
     buffer = active_sessions.get(session_id, [])
     batch = list(buffer)
     if not batch:
@@ -603,6 +714,7 @@ async def _save_buffer(session_id):
         )
 
     saved_count = 0
+    first_reconciliation_error = None
     first_transient_error = None
     for (subject, day), scans in by_day.items():
         marks = {uid: not scan["isProxy"] for uid, scan in scans.items()}
@@ -628,6 +740,14 @@ async def _save_buffer(session_id):
             if not (400 <= exc.status_code < 500):
                 first_transient_error = first_transient_error or exc
                 continue
+            if exc.status_code == 409 and len(scans) == 1:
+                logger.warning(
+                    "Retaining buffered scan in session %s due to conflict (409): %s",
+                    session_id,
+                    exc.detail,
+                )
+                first_reconciliation_error = first_reconciliation_error or exc
+                continue
             if len(scans) == 1:
                 logger.warning(
                     "Rejecting buffered scan in session %s (%s): %s",
@@ -638,7 +758,7 @@ async def _save_buffer(session_id):
                 for scan in scans.values():
                     remove_ids.add(id(scan))
                 continue
-            # Isolate bad records in a mixed batch so valid scans still persist.
+            # Isolate bad/conflicted records so valid scans in the batch persist.
             for uid, scan in scans.items():
                 try:
                     await record_marks(
@@ -652,7 +772,18 @@ async def _save_buffer(session_id):
                     remove_ids.add(id(scan))
                     saved_count += 1
                 except HTTPException as item_exc:
-                    if 400 <= item_exc.status_code < 500:
+                    if item_exc.status_code == 409:
+                        logger.warning(
+                            "Retaining buffered scan for student %s in session %s "
+                            "due to conflict (409): %s",
+                            uid,
+                            session_id,
+                            item_exc.detail,
+                        )
+                        first_reconciliation_error = (
+                            first_reconciliation_error or item_exc
+                        )
+                    elif 400 <= item_exc.status_code < 500:
                         logger.warning(
                             "Rejecting buffered scan for student %s in session %s: %s",
                             uid,
@@ -670,6 +801,8 @@ async def _save_buffer(session_id):
     if remove_ids:
         buffer[:] = [s for s in buffer if id(s) not in remove_ids]
 
+    if first_reconciliation_error is not None:
+        raise first_reconciliation_error
     if first_transient_error is not None:
         raise first_transient_error
 
@@ -678,19 +811,60 @@ async def _save_buffer(session_id):
 
 async def flush_attendance_data():
     for session_id in list(active_sessions):
+        expected_generation = _session_generations.get(session_id)
         try:
-            await _save_buffer(session_id)
+            await _save_buffer(session_id, expected_generation=expected_generation)
         except Exception:
             logger.exception("Failed to flush session %s", session_id)
 
 
-async def stop_and_save_session(session_id: str):
-    try:
-        saved = await _save_buffer(session_id)
-    except Exception:
-        logger.exception("Failed to save session %s", session_id)
-        return {"message": "Session not saved", "details": "Retry pending"}
-    if not active_sessions.get(session_id):
-        active_sessions.pop(session_id, None)
-        session_locations.pop(session_id, None)
-    return {"message": "Session closed", "details": f"Processed {saved} scans."}
+async def stop_and_save_session(session_id: str, expected_generation=None):
+    if expected_generation is None:
+        expected_generation = _session_generations.get(session_id)
+    async with _acquire_session_lock(session_id):
+        if _session_generations.get(session_id) != expected_generation:
+            return {
+                "ok": False,
+                "status": "superseded",
+                "message": "Session already closed",
+                "details": "Session was replaced by a newer lifecycle.",
+                "pending": 0,
+            }
+        try:
+            saved = await _save_buffer_unlocked(session_id)
+        except HTTPException as exc:
+            logger.warning(
+                "Failed to save session %s (%s): %s",
+                session_id,
+                exc.status_code,
+                exc.detail,
+            )
+            return {
+                "ok": False,
+                "status": "reconciliation_pending"
+                if exc.status_code == 409
+                else "error",
+                "message": "Session not saved",
+                "details": exc.detail or "Retry pending",
+                "status_code": exc.status_code,
+                "pending": len(active_sessions.get(session_id, [])),
+            }
+        except Exception:
+            logger.exception("Failed to save session %s", session_id)
+            return {
+                "ok": False,
+                "status": "error",
+                "message": "Session not saved",
+                "details": "Retry pending",
+                "pending": len(active_sessions.get(session_id, [])),
+            }
+        if not active_sessions.get(session_id):
+            active_sessions.pop(session_id, None)
+            session_locations.pop(session_id, None)
+        return {
+            "ok": True,
+            "status": "closed",
+            "message": "Session closed",
+            "details": f"Processed {saved} scans.",
+            "pending": 0,
+        }

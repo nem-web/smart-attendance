@@ -980,13 +980,30 @@ async def confirm_attendance(
             detail=f"Students not enrolled in this subject: {', '.join(not_enrolled)}",
         )
 
-    await record_marks(
-        db,
-        subject_oid,
-        (selected_date or school_today()).isoformat(),
-        {**dict.fromkeys(present_set, True), **dict.fromkeys(absent_set, False)},
-        teacher=teacher_id,
-    )
+    date_str = (selected_date or school_today()).isoformat()
+    if payload.preserve_existing_present and absent_set:
+        existing_present_docs = await db.attendance.find(
+            {
+                "subjectId": subject_oid,
+                "date": date_str,
+                "period": 0,
+                "present": True,
+                "studentId": {"$in": list(absent_set)},
+            },
+            {"studentId": 1},
+        ).to_list(length=None)
+        already_present = {doc["studentId"] for doc in existing_present_docs}
+        absent_set = absent_set - already_present
+
+    marks = {**dict.fromkeys(present_set, True), **dict.fromkeys(absent_set, False)}
+    if marks:
+        await record_marks(
+            db,
+            subject_oid,
+            date_str,
+            marks,
+            teacher=teacher_id,
+        )
     return {
         "ok": True,
         "present_updated": len(present_set),

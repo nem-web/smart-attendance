@@ -784,6 +784,245 @@ async def test_reconcile_refuses_counter_repair_when_partial_history_exceeds_tot
 
 
 @pytest.mark.asyncio
+async def test_reconcile_imports_explicit_absent_and_latest_log_event():
+    subject_id = ObjectId()
+    s1, s2, s3 = ObjectId(), ObjectId(), ObjectId()
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def with_transaction(self, fn):
+            return await fn(self)
+
+    mock_db = MagicMock()
+    mock_db.client.start_session = AsyncMock(return_value=FakeSession())
+    mock_db.subjects.find_one = AsyncMock(
+        return_value={
+            "_id": subject_id,
+            "students": [
+                {
+                    "student_id": s1,
+                    "attendance": {"present": 0, "absent": 1, "total": 1},
+                },
+                {
+                    "student_id": s2,
+                    "attendance": {"present": 0, "absent": 1, "total": 1},
+                },
+                {
+                    "student_id": s3,
+                    "attendance": {"present": 0, "absent": 1, "total": 1},
+                },
+            ],
+        }
+    )
+    # s3 already has canonical absent mark; older audit log had s3 present=True
+    mock_db.attendance.find.return_value = AsyncIter(
+        [
+            {
+                "_id": f"day:{subject_id}:{s3}:2026-01-01",
+                "subject_id": subject_id,
+                "student_id": s3,
+                "date": "2026-01-01",
+                "period": 0,
+                "present": False,
+            }
+        ]
+    )
+    mock_db.attendance_daily.find_one = AsyncMock(
+        return_value={
+            "subjectId": subject_id,
+            "daily": {"2026-01-01": {"present": 0, "absent": 3, "total": 3}},
+        }
+    )
+    # s1: explicit present=False; s2: earlier present=True then later present=False; s3: stale present=True
+    # Also test legacy record without explicit `present` uses `not isProxy`
+    mock_db.attendance_logs.find.return_value = AsyncIter(
+        [
+            {
+                "subjectId": subject_id,
+                "date": "2026-01-01",
+                "students": [
+                    {
+                        "studentId": s1,
+                        "present": False,
+                        "scanTime": "2026-01-01T10:00:00Z",
+                    },
+                    {
+                        "studentId": s2,
+                        "present": True,
+                        "scanTime": "2026-01-01T09:00:00Z",
+                    },
+                    {
+                        "studentId": s2,
+                        "present": False,
+                        "scanTime": "2026-01-01T10:05:00Z",
+                    },
+                    {
+                        "studentId": s3,
+                        "present": True,
+                        "scanTime": "2026-01-01T09:00:00Z",
+                    },
+                ],
+            }
+        ]
+    )
+    mock_db.qr_attendance.find.return_value = AsyncIter([])
+    mock_db.subjects.update_one = AsyncMock()
+    mock_db.attendance.insert_many = AsyncMock()
+
+    res = await reconcile(mock_db, subject_id, apply=True)
+    assert res["conflicts"] == []
+    assert res["applied"] is True
+    assert res["candidate_marks"] == 2
+    inserted = {
+        d["student_id"]: d["present"]
+        for d in mock_db.attendance.insert_many.call_args.args[0]
+    }
+    assert inserted == {s1: False, s2: False}
+
+
+@pytest.mark.asyncio
+async def test_reconcile_legacy_log_without_present_uses_is_proxy():
+    subject_id = ObjectId()
+    s1 = ObjectId()
+
+    class FakeSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def with_transaction(self, fn):
+            return await fn(self)
+
+    mock_db = MagicMock()
+    mock_db.client.start_session = AsyncMock(return_value=FakeSession())
+    mock_db.subjects.find_one = AsyncMock(
+        return_value={
+            "_id": subject_id,
+            "students": [
+                {
+                    "student_id": s1,
+                    "attendance": {"present": 0, "absent": 1, "total": 1},
+                }
+            ],
+        }
+    )
+    mock_db.attendance.find.return_value = AsyncIter([])
+    mock_db.attendance_daily.find_one = AsyncMock(
+        return_value={
+            "subjectId": subject_id,
+            "daily": {"2026-01-01": {"present": 0, "absent": 1, "total": 1}},
+        }
+    )
+    mock_db.attendance_logs.find.return_value = AsyncIter(
+        [
+            {
+                "subjectId": subject_id,
+                "date": "2026-01-01",
+                "students": [{"studentId": s1, "isProxy": True}],
+            }
+        ]
+    )
+    mock_db.qr_attendance.find.return_value = AsyncIter([])
+    mock_db.subjects.update_one = AsyncMock()
+    mock_db.attendance.insert_many = AsyncMock()
+
+    res = await reconcile(mock_db, subject_id, apply=True)
+    assert res["applied"] is True
+    inserted = mock_db.attendance.insert_many.call_args.args[0]
+    assert inserted[0]["present"] is False
+
+
+@pytest.mark.asyncio
+async def test_socket_409_retains_scans_isolates_batch_and_notifies_owner(monkeypatch):
+    subject_id = ObjectId()
+    teacher_id = ObjectId()
+    s_ok = ObjectId()
+    s_conflict = ObjectId()
+    s_bad = ObjectId()
+
+    scan_ok = {
+        "subjectId": str(subject_id),
+        "studentId": str(s_ok),
+        "schoolDay": "2026-01-05",
+        "isProxy": False,
+    }
+    scan_conflict = {
+        "subjectId": str(subject_id),
+        "studentId": str(s_conflict),
+        "schoolDay": "2026-01-05",
+        "isProxy": False,
+    }
+    scan_bad = {
+        "subjectId": str(subject_id),
+        "studentId": str(s_bad),
+        "schoolDay": "2026-01-05",
+        "isProxy": False,
+    }
+
+    emitted = []
+    mock_db = MagicMock()
+    mock_db.subjects.find_one = AsyncMock(
+        return_value={"_id": subject_id, "professor_ids": [teacher_id]}
+    )
+    monkeypatch.setattr(sockets, "db", mock_db)
+    monkeypatch.setattr(sockets, "_socket_users", {})
+    monkeypatch.setattr(
+        sockets.sio,
+        "emit",
+        AsyncMock(side_effect=lambda ev, data, room=None: emitted.append((ev, data))),
+    )
+    monkeypatch.setitem(
+        sockets.session_locations,
+        "sess409",
+        {
+            "subjectId": str(subject_id),
+            "teacher_id": str(teacher_id),
+            "lat": 0,
+            "lon": 0,
+        },
+    )
+    monkeypatch.setitem(
+        sockets.active_sessions, "sess409", [scan_ok, scan_conflict, scan_bad]
+    )
+
+    reconciled = False
+
+    async def fake_record_marks(db, subj, day, marks, **kwargs):
+        if s_bad in marks:
+            raise HTTPException(400, "Student not enrolled in this subject")
+        if s_conflict in marks and not reconciled:
+            raise HTTPException(409, "Reconcile this legacy school day before editing")
+
+    monkeypatch.setattr(sockets, "record_marks", fake_record_marks)
+
+    await sockets.connect(
+        "t1", {}, auth={"token": create_jwt(str(teacher_id), "teacher")}
+    )
+    result = await sockets.handle_end_session("t1", {"sessionId": "sess409"})
+    assert result["message"] == "Session not saved"
+    assert result["status_code"] == 409
+    assert result["pending"] == 1
+    assert sockets.active_sessions["sess409"] == [scan_conflict]
+    assert "sess409" in sockets.session_locations
+    assert any(ev == "session_save_error" for ev, _ in emitted)
+    assert any(ev == "scan_error" for ev, _ in emitted)
+
+    # After reconciliation is resolved, retry succeeds and closes session
+    reconciled = True
+    retry_result = await sockets.stop_and_save_session("sess409")
+    assert retry_result["message"] == "Session closed"
+    assert "sess409" not in sockets.active_sessions
+    assert "sess409" not in sockets.session_locations
+
+
+@pytest.mark.asyncio
 async def test_socket_session_control_requires_teacher_or_admin_and_subject_access(
     monkeypatch,
 ):
@@ -866,3 +1105,593 @@ async def test_socket_session_control_requires_teacher_or_admin_and_subject_acce
     await sockets.connect("adm", {}, auth={"token": create_jwt(str(admin_id), "admin")})
     await sockets.handle_end_session("adm", {"sessionId": "s1"})
     assert stopped == ["s1"]
+
+
+@pytest.mark.asyncio
+async def test_socketio_async_server_delivers_end_session_ack_dict(monkeypatch):
+    """Real python-socketio AsyncServer delivers dict return values as ACK args."""
+    import socketio as sio_pkg
+    from app.services import attendance_socket_service as sockets
+
+    assert isinstance(sockets.sio, sio_pkg.AsyncServer)
+    sockets._socket_users["t_ack"] = {"user_id": "admin1", "role": "admin"}
+    sockets.session_locations["s_ack"] = {
+        "lat": 0.0,
+        "lon": 0.0,
+        "subjectId": str(ObjectId()),
+        "teacher_id": "admin1",
+    }
+    sockets.active_sessions["s_ack"] = []
+
+    async def fake_record_marks(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(sockets, "record_marks", fake_record_marks)
+
+    ack = await sockets.sio._trigger_event(
+        "end_session", "/", "t_ack", {"sessionId": "s_ack"}
+    )
+    assert isinstance(ack, dict)
+    assert ack["ok"] is True
+    assert ack["status"] == "closed"
+    assert ack["pending"] == 0
+
+
+@pytest.mark.asyncio
+async def test_stop_and_save_session_serializes_concurrent_calls(monkeypatch):
+    """Concurrent stop_and_save_session calls on the same session never overlap."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_concurrent"
+    sockets.active_sessions[sid] = [{"studentId": str(ObjectId()), "isProxy": False}]
+    sockets.session_locations[sid] = {
+        "lat": 0.0,
+        "lon": 0.0,
+        "subjectId": str(ObjectId()),
+    }
+
+    active_calls = 0
+    max_concurrent = 0
+    call_count = 0
+
+    async def slow_save_unlocked(session_id):
+        nonlocal active_calls, max_concurrent, call_count
+        active_calls += 1
+        max_concurrent = max(max_concurrent, active_calls)
+        call_count += 1
+        await asyncio.sleep(0.05)
+        sockets.active_sessions.get(session_id, []).clear()
+        active_calls -= 1
+        return 1 if call_count == 1 else 0
+
+    monkeypatch.setattr(sockets, "_save_buffer_unlocked", slow_save_unlocked)
+
+    res1, res2 = await asyncio.gather(
+        sockets.stop_and_save_session(sid),
+        sockets.stop_and_save_session(sid),
+    )
+    assert max_concurrent == 1
+    assert res1["ok"] is True and res2["ok"] is True
+
+
+@pytest.mark.asyncio
+async def test_handle_scan_qr_emits_nested_student_payload(monkeypatch):
+    """handle_scan_qr emits student_scanned with nested student.{id,name,roll}."""
+    from app.services import attendance_socket_service as sockets
+
+    student_oid = ObjectId()
+    subject_oid = ObjectId()
+    sockets.active_sessions.clear()
+    sockets.session_locations["s_qr"] = {
+        "lat": 10.0,
+        "lon": 20.0,
+        "subjectId": str(subject_oid),
+    }
+    sockets._socket_users["stud_sid"] = {"user_id": str(student_oid), "role": "student"}
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid}
+
+    class FakeStudents:
+        async def find_one(self, query, *args, **kwargs):
+            return {"userId": student_oid, "name": "Alice", "roll": "CS101"}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+        students = FakeStudents()
+
+    emitted = []
+
+    async def fake_emit(event, data, room=None):
+        emitted.append((event, data, room))
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "emit", fake_emit)
+
+    await sockets.handle_scan_qr(
+        "stud_sid",
+        {
+            "sessionId": "s_qr",
+            "studentId": str(student_oid),
+            "latitude": 10.0,
+            "longitude": 20.0,
+        },
+    )
+
+    scanned_events = [d for ev, d, _ in emitted if ev == "student_scanned"]
+    assert len(scanned_events) == 1
+    payload = scanned_events[0]
+    assert payload["student"] == {
+        "id": str(student_oid),
+        "name": "Alice",
+        "roll": "CS101",
+    }
+    assert payload["is_proxy_suspected"] is False
+
+
+@pytest.mark.asyncio
+async def test_confirm_attendance_preserve_existing_present(monkeypatch):
+    """preserve_existing_present=True prevents overwriting persisted present=True with absent."""
+    from datetime import date
+    from app.api.routes import attendance as att_routes
+    from app.schemas.attendance import AttendanceConfirm
+
+    subject_oid = ObjectId()
+    present_in_db = ObjectId()
+    truly_absent = ObjectId()
+    teacher_id = str(ObjectId())
+
+    class FakeCursor:
+        def __init__(self, docs):
+            self._docs = docs
+
+        async def to_list(self, length=None):
+            return self._docs
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {
+                "_id": subject_oid,
+                "professor_ids": [teacher_id],
+                "students": [
+                    {"student_id": present_in_db},
+                    {"student_id": truly_absent},
+                ],
+            }
+
+    class FakeAttendance:
+        def find(self, query, *args, **kwargs):
+            return FakeCursor([{"studentId": present_in_db}])
+
+    class FakeDB:
+        subjects = FakeSubjects()
+        attendance = FakeAttendance()
+
+    recorded = {}
+
+    async def fake_record_marks(db_arg, subj, day, marks, **kwargs):
+        recorded["marks"] = marks
+
+    monkeypatch.setattr(att_routes, "db", FakeDB())
+    monkeypatch.setattr(att_routes, "record_marks", fake_record_marks)
+
+    payload = AttendanceConfirm(
+        subject_id=str(subject_oid),
+        date=date(2026, 12, 28),
+        present_students=[],
+        absent_students=[str(present_in_db), str(truly_absent)],
+        preserve_existing_present=True,
+    )
+    res = await att_routes.confirm_attendance(
+        payload, current_teacher={"id": teacher_id}
+    )
+    assert res["ok"] is True
+    assert recorded["marks"] == {truly_absent: False}
+
+
+@pytest.mark.asyncio
+async def test_session_lock_waiter_third_op_and_cleanup(monkeypatch):
+    """Waiters keep the same lock alive; 3rd ops serialize; cleanup runs at refcount 0."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_lock_lifecycle"
+    sockets.active_sessions[sid] = [{"studentId": str(ObjectId()), "isProxy": False}]
+    sockets.session_locations[sid] = {
+        "lat": 0.0,
+        "lon": 0.0,
+        "subjectId": str(ObjectId()),
+    }
+    sockets._session_save_locks.pop(sid, None)
+    sockets._session_lock_refs.pop(sid, None)
+
+    task_a_entered = asyncio.Event()
+    release_task_a = asyncio.Event()
+    task_b_entered = asyncio.Event()
+    release_task_b = asyncio.Event()
+
+    active_calls = 0
+    max_concurrent = 0
+    call_num = 0
+    seen_lock_ids = []
+
+    async def gated_save(session_id):
+        nonlocal active_calls, max_concurrent, call_num
+        active_calls += 1
+        max_concurrent = max(max_concurrent, active_calls)
+        call_num += 1
+        my_call = call_num
+        seen_lock_ids.append(id(sockets._session_save_locks[session_id]))
+        if my_call == 1:
+            task_a_entered.set()
+            await release_task_a.wait()
+            sockets.active_sessions.get(session_id, []).clear()
+        elif my_call == 2:
+            task_b_entered.set()
+            await release_task_b.wait()
+        active_calls -= 1
+        return 1 if my_call == 1 else 0
+
+    monkeypatch.setattr(sockets, "_save_buffer_unlocked", gated_save)
+
+    task_a = asyncio.create_task(sockets.stop_and_save_session(sid))
+    await task_a_entered.wait()
+
+    # Task B registers its reference and waits on the same lock before Task A exits.
+    task_b = asyncio.create_task(sockets.stop_and_save_session(sid))
+    await asyncio.sleep(0)
+    assert sockets._session_lock_refs[sid] == 2
+    lock_before = sockets._session_save_locks[sid]
+
+    release_task_a.set()
+    res_a = await task_a
+    assert res_a["ok"] is True
+
+    # Task B is now inside the critical section; lock entry must still be present!
+    await task_b_entered.wait()
+    assert sockets._session_save_locks.get(sid) is lock_before
+    assert sockets._session_lock_refs[sid] == 1
+
+    # Task C starts while Task B is still holding the lock.
+    task_c = asyncio.create_task(sockets._save_buffer(sid))
+    await asyncio.sleep(0)
+    assert sockets._session_lock_refs[sid] == 2
+    assert sockets._session_save_locks.get(sid) is lock_before
+
+    release_task_b.set()
+    res_b = await task_b
+    res_c = await task_c
+    assert res_b["ok"] is True
+    assert res_c == 0
+
+    assert max_concurrent == 1
+    assert len(set(seen_lock_ids)) == 1
+    assert sid not in sockets._session_save_locks
+    assert sid not in sockets._session_lock_refs
+
+
+@pytest.mark.asyncio
+async def test_queued_old_stop_cannot_close_reused_session_id(monkeypatch):
+    """An old queued stop_and_save_session cannot flush or close a reused session ID."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_reused"
+    subject_oid = ObjectId()
+    teacher_id = str(ObjectId())
+    sockets._session_save_locks.pop(sid, None)
+    sockets._session_lock_refs.pop(sid, None)
+    sockets._session_generations.pop(sid, None)
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid, "professor_ids": [teacher_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "enter_room", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(sockets.sio, "emit", lambda *a, **kw: asyncio.sleep(0))
+
+    sockets._socket_users["t1"] = {"user_id": teacher_id, "role": "teacher"}
+    await sockets.handle_join_session(
+        "t1", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    sockets.active_sessions[sid] = [{"studentId": str(ObjectId()), "isProxy": False}]
+
+    task_a_entered = asyncio.Event()
+    release_task_a = asyncio.Event()
+    flushed_calls = []
+
+    async def gated_save(session_id):
+        flushed_calls.append(list(sockets.active_sessions.get(session_id, [])))
+        if len(flushed_calls) == 1:
+            task_a_entered.set()
+            await release_task_a.wait()
+            sockets.active_sessions.get(session_id, []).clear()
+            return 1
+        return 0
+
+    monkeypatch.setattr(sockets, "_save_buffer_unlocked", gated_save)
+
+    # Start Task A under generation 1, capture generation 1 for an older stop request.
+    old_generation = sockets._session_generations[sid]
+    task_a = asyncio.create_task(sockets.stop_and_save_session(sid))
+    await task_a_entered.wait()
+
+    # Task A finishes and pops active_sessions[sid] / session_locations[sid].
+    release_task_a.set()
+    await task_a
+
+    # Re-join with the same session ID (generation 2) and add a new scan.
+    new_scan = {"studentId": str(ObjectId()), "isProxy": False}
+    await sockets.handle_join_session(
+        "t1", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    sockets.active_sessions[sid].append(new_scan)
+
+    # Older stop request captured under generation 1 now executes.
+    res_b = await sockets.stop_and_save_session(sid, expected_generation=old_generation)
+    assert res_b["ok"] is False
+    assert res_b["status"] == "superseded"
+    # Newer session's buffer and location must remain completely intact!
+    assert sockets.active_sessions[sid] == [new_scan]
+    assert sid in sockets.session_locations
+    assert len(flushed_calls) == 1
+    assert sid not in sockets._session_lock_refs
+
+
+@pytest.mark.asyncio
+async def test_lock_refs_cleaned_up_on_409_and_retry_succeeds(monkeypatch):
+    """HTTP 409 preserves pending scans and cleans lock refs so retry succeeds."""
+    from fastapi import HTTPException
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_409_lock"
+    scan = {"studentId": str(ObjectId()), "isProxy": False}
+    sockets.active_sessions[sid] = [scan]
+    sockets.session_locations[sid] = {
+        "lat": 0.0,
+        "lon": 0.0,
+        "subjectId": str(ObjectId()),
+    }
+    sockets._session_save_locks.pop(sid, None)
+    sockets._session_lock_refs.pop(sid, None)
+
+    attempt = 0
+
+    async def flaky_save(session_id):
+        nonlocal attempt
+        attempt += 1
+        if attempt == 1:
+            raise HTTPException(status_code=409, detail="Unreconciled legacy mark")
+        sockets.active_sessions.get(session_id, []).clear()
+        return 1
+
+    monkeypatch.setattr(sockets, "_save_buffer_unlocked", flaky_save)
+
+    res1 = await sockets.stop_and_save_session(sid)
+    assert res1["ok"] is False
+    assert res1["status"] == "reconciliation_pending"
+    assert sockets.active_sessions[sid] == [scan]
+    assert sid not in sockets._session_lock_refs
+
+    res2 = await sockets.stop_and_save_session(sid)
+    assert res2["ok"] is True
+    assert sid not in sockets.active_sessions
+    assert sid not in sockets._session_lock_refs
+    assert sid not in sockets._session_save_locks
+    assert sid not in sockets._session_generations
+
+
+@pytest.mark.asyncio
+async def test_generation_cleanup_and_monotonic_reuse(monkeypatch):
+    """Closing a session cleans generation/lock/refs; reusing ID gets strictly higher gen."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_mono_reuse"
+    subject_oid = ObjectId()
+    teacher_id = str(ObjectId())
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid, "professor_ids": [teacher_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "enter_room", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(sockets.sio, "emit", lambda *a, **kw: asyncio.sleep(0))
+    sockets._socket_users["t_mono"] = {"user_id": teacher_id, "role": "teacher"}
+
+    await sockets.handle_join_session(
+        "t_mono", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    gen1 = sockets._session_generations[sid]
+
+    res = await sockets.stop_and_save_session(sid)
+    assert res["ok"] is True
+    assert sid not in sockets._session_generations
+    assert sid not in sockets._session_save_locks
+    assert sid not in sockets._session_lock_refs
+
+    await sockets.handle_join_session(
+        "t_mono", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    gen2 = sockets._session_generations[sid]
+    assert gen2 > gen1
+
+    await sockets.stop_and_save_session(sid)
+    assert sid not in sockets._session_generations
+
+
+@pytest.mark.asyncio
+async def test_stale_handle_end_session_after_cleanup_and_reuse_is_superseded(
+    monkeypatch,
+):
+    """Suspended handle_end_session cannot touch a reused session after cleanup."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_stale_end"
+    subject_oid = ObjectId()
+    teacher_id = str(ObjectId())
+    in_find_one = asyncio.Event()
+    resume_find_one = asyncio.Event()
+    pause_end_lookup = False
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            if pause_end_lookup:
+                in_find_one.set()
+                await resume_find_one.wait()
+            return {"_id": subject_oid, "professor_ids": [teacher_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "enter_room", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(sockets.sio, "emit", lambda *a, **kw: asyncio.sleep(0))
+    sockets._socket_users["t_stale"] = {"user_id": teacher_id, "role": "teacher"}
+
+    await sockets.handle_join_session(
+        "t_stale", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    gen1 = sockets._session_generations[sid]
+
+    # Suspend stale handle_end_session inside db.subjects.find_one after capturing gen1.
+    pause_end_lookup = True
+    stale_task = asyncio.create_task(
+        sockets.handle_end_session("t_stale", {"sessionId": sid})
+    )
+    await in_find_one.wait()
+    pause_end_lookup = False
+
+    # Close gen1 and assert full cleanup.
+    res_close = await sockets.stop_and_save_session(sid)
+    assert res_close["ok"] is True
+    assert sid not in sockets._session_generations
+    assert sid not in sockets._session_save_locks
+
+    # Reuse sid -> must get gen2 > gen1.
+    await sockets.handle_join_session(
+        "t_stale", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    gen2 = sockets._session_generations[sid]
+    assert gen2 > gen1
+    new_scan = {"studentId": str(ObjectId()), "isProxy": False}
+    sockets.active_sessions[sid].append(new_scan)
+
+    # Resume stale handle_end_session; it must be rejected as superseded.
+    resume_find_one.set()
+    stale_res = await stale_task
+    assert stale_res["ok"] is False
+    assert stale_res["status"] == "superseded"
+    assert sockets.active_sessions[sid] == [new_scan]
+    assert sid in sockets.session_locations
+
+    # Cleanup
+    sockets.active_sessions[sid].clear()
+    await sockets.stop_and_save_session(sid)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_joins_share_single_generation(monkeypatch):
+    """Two concurrent handle_join_session calls allocate only one generation."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_concurrent_join"
+    subject_oid = ObjectId()
+    teacher_id = str(ObjectId())
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+    enter_calls = 0
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid, "professor_ids": [teacher_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    async def gated_enter_room(client_sid, room):
+        nonlocal enter_calls
+        enter_calls += 1
+        if enter_calls == 1:
+            first_entered.set()
+            await release_first.wait()
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "enter_room", gated_enter_room)
+    monkeypatch.setattr(sockets.sio, "emit", lambda *a, **kw: asyncio.sleep(0))
+    sockets._socket_users["t_j1"] = {"user_id": teacher_id, "role": "teacher"}
+    sockets._socket_users["t_j2"] = {"user_id": teacher_id, "role": "teacher"}
+
+    t1 = asyncio.create_task(
+        sockets.handle_join_session(
+            "t_j1", {"sessionId": sid, "subjectId": str(subject_oid)}
+        )
+    )
+    await first_entered.wait()
+    t2 = asyncio.create_task(
+        sockets.handle_join_session(
+            "t_j2", {"sessionId": sid, "subjectId": str(subject_oid)}
+        )
+    )
+    await asyncio.sleep(0)
+
+    gen_before = sockets._session_generations.get(sid)
+    assert gen_before is None  # first call hasn't initialized yet while gated
+    release_first.set()
+    await asyncio.gather(t1, t2)
+
+    gen_after = sockets._session_generations[sid]
+    assert isinstance(gen_after, int)
+    # Only one generation increment occurred (not two).
+    assert next(sockets._generation_counter) == gen_after + 1
+    assert sockets.active_sessions[sid] == []
+
+    await sockets.stop_and_save_session(sid)
+    assert sid not in sockets._session_generations
+
+
+@pytest.mark.asyncio
+async def test_repeated_lifecycle_stress_no_memory_leak(monkeypatch):
+    """Creating and closing many unique sessions leaves no leaked dict entries."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    subject_oid = ObjectId()
+    teacher_id = str(ObjectId())
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid, "professor_ids": [teacher_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "enter_room", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(sockets.sio, "emit", lambda *a, **kw: asyncio.sleep(0))
+    sockets._socket_users["t_stress"] = {"user_id": teacher_id, "role": "teacher"}
+
+    sids = [f"sess_stress_{i}" for i in range(50)]
+    for sid in sids:
+        await sockets.handle_join_session(
+            "t_stress", {"sessionId": sid, "subjectId": str(subject_oid)}
+        )
+        res = await sockets.stop_and_save_session(sid)
+        assert res["ok"] is True
+
+    for sid in sids:
+        assert sid not in sockets._session_generations
+        assert sid not in sockets._session_save_locks
+        assert sid not in sockets._session_lock_refs
