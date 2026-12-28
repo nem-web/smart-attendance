@@ -1263,7 +1263,9 @@ async def test_confirm_attendance_preserve_existing_present(monkeypatch):
 
     class FakeAttendance:
         def find(self, query, *args, **kwargs):
-            return FakeCursor([{"studentId": present_in_db}])
+            assert query["subject_id"] == subject_oid
+            assert "student_id" in query
+            return FakeCursor([{"student_id": present_in_db}])
 
     class FakeDB:
         subjects = FakeSubjects()
@@ -1524,7 +1526,9 @@ async def test_generation_cleanup_and_monotonic_reuse(monkeypatch):
         "t_mono", {"sessionId": sid, "subjectId": str(subject_oid)}
     )
     gen2 = sockets._session_generations[sid]
-    assert gen2 > gen1
+    assert gen2 != gen1
+    assert gen2.split(":")[0] == gen1.split(":")[0]
+    assert int(gen2.split(":")[1]) > int(gen1.split(":")[1])
 
     await sockets.stop_and_save_session(sid)
     assert sid not in sockets._session_generations
@@ -1584,7 +1588,8 @@ async def test_stale_handle_end_session_after_cleanup_and_reuse_is_superseded(
         "t_stale", {"sessionId": sid, "subjectId": str(subject_oid)}
     )
     gen2 = sockets._session_generations[sid]
-    assert gen2 > gen1
+    assert gen2 != gen1
+    assert int(gen2.split(":")[1]) > int(gen1.split(":")[1])
     new_scan = {"studentId": str(ObjectId()), "isProxy": False}
     sockets.active_sessions[sid].append(new_scan)
 
@@ -1653,9 +1658,9 @@ async def test_concurrent_joins_share_single_generation(monkeypatch):
     await asyncio.gather(t1, t2)
 
     gen_after = sockets._session_generations[sid]
-    assert isinstance(gen_after, int)
+    assert isinstance(gen_after, str) and ":" in gen_after
     # Only one generation increment occurred (not two).
-    assert next(sockets._generation_counter) == gen_after + 1
+    assert next(sockets._generation_counter) == int(gen_after.split(":")[1]) + 1
     assert sockets.active_sessions[sid] == []
 
     await sockets.stop_and_save_session(sid)
@@ -1695,3 +1700,263 @@ async def test_repeated_lifecycle_stress_no_memory_leak(monkeypatch):
         assert sid not in sockets._session_generations
         assert sid not in sockets._session_save_locks
         assert sid not in sockets._session_lock_refs
+
+
+@pytest.mark.asyncio
+async def test_close_receipt_retry_auth_and_reuse_protection(monkeypatch):
+    """Cached close receipt supports authorized retry, blocks unauthorized/reused/failed."""
+    import asyncio
+    from fastapi import HTTPException
+    from app.services import attendance_socket_service as sockets
+
+    subject_oid = ObjectId()
+    owner_id = str(ObjectId())
+    other_teacher_id = str(ObjectId())
+    student_oid = ObjectId()
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid, "professor_ids": [owner_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    record_calls = 0
+
+    async def fake_record_marks(*args, **kwargs):
+        nonlocal record_calls
+        record_calls += 1
+
+    emitted = []
+
+    async def fake_emit(ev, data, room=None):
+        emitted.append((ev, data, room))
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets, "record_marks", fake_record_marks)
+    monkeypatch.setattr(sockets.sio, "enter_room", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(sockets.sio, "emit", fake_emit)
+    sockets._closed_session_receipts.clear()
+    sockets._socket_users["t_owner"] = {"user_id": owner_id, "role": "teacher"}
+    sockets._socket_users["t_other"] = {"user_id": other_teacher_id, "role": "teacher"}
+
+    sid = "sess_receipt_retry"
+    await sockets.handle_join_session(
+        "t_owner", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    joined_events = [d for ev, d, _ in emitted if ev == "session_joined"]
+    gen1 = joined_events[-1]["generation"]
+    assert isinstance(gen1, str) and ":" in gen1
+
+    sockets.active_sessions[sid] = [
+        {"studentId": str(student_oid), "isProxy": False, "schoolDay": "2026-01-06"}
+    ]
+
+    # 1. First end_session saves and removes active session, leaving close receipt.
+    first = await sockets.handle_end_session(
+        "t_owner", {"sessionId": sid, "generation": gen1}
+    )
+    assert first["ok"] is True
+    assert first["status"] == "closed"
+    assert record_calls == 1
+    assert sid not in sockets.active_sessions
+    assert sid not in sockets.session_locations
+
+    # 2. Retry with same sessionId & generation returns cached receipt without re-writing.
+    retry = await sockets.handle_end_session(
+        "t_owner", {"sessionId": sid, "generation": gen1}
+    )
+    assert retry == first
+    assert record_calls == 1
+
+    # 3. Different unauthorized teacher cannot retrieve the close receipt.
+    forbidden = await sockets.handle_end_session(
+        "t_other", {"sessionId": sid, "generation": gen1}
+    )
+    assert forbidden["ok"] is False
+    assert forbidden["status_code"] == 403
+
+    # 4. Reusing same sessionId creates gen2; old gen1 retry returns superseded.
+    await sockets.handle_join_session(
+        "t_owner", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    gen2 = sockets._session_generations[sid]
+    assert gen2 != gen1
+    assert int(gen2.split(":")[1]) > int(gen1.split(":")[1])
+    superseded = await sockets.handle_end_session(
+        "t_owner", {"sessionId": sid, "generation": gen1}
+    )
+    assert superseded["ok"] is False
+    assert superseded["status"] == "superseded"
+    assert sid in sockets.session_locations
+
+    # 5. Failed (409) save does NOT create a success receipt.
+    async def failing_record_marks(*args, **kwargs):
+        raise HTTPException(status_code=409, detail="Legacy conflict")
+
+    sockets.active_sessions[sid] = [
+        {"studentId": str(student_oid), "isProxy": False, "schoolDay": "2026-01-06"}
+    ]
+    monkeypatch.setattr(sockets, "record_marks", failing_record_marks)
+    failed = await sockets.handle_end_session(
+        "t_owner", {"sessionId": sid, "generation": gen2}
+    )
+    assert failed["ok"] is False
+    assert failed["status"] == "reconciliation_pending"
+    assert (sid, gen2) not in sockets._closed_session_receipts
+
+    # Cleanup
+    sockets.active_sessions.pop(sid, None)
+    sockets.session_locations.pop(sid, None)
+    sockets._session_generations.pop(sid, None)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_repeated_close_requests_do_not_duplicate_writes(monkeypatch):
+    """Concurrent stop_and_save_session calls with same generation write once."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    sid = "sess_concurrent_receipt"
+    subject_oid = ObjectId()
+    owner_id = str(ObjectId())
+    sockets._closed_session_receipts.clear()
+    sockets.active_sessions[sid] = [
+        {"studentId": str(ObjectId()), "isProxy": False, "schoolDay": "2026-01-06"}
+    ]
+    sockets.session_locations[sid] = {
+        "lat": 0.0,
+        "lon": 0.0,
+        "subjectId": str(subject_oid),
+        "teacher_id": owner_id,
+    }
+    gen = sockets._next_generation_id()
+    sockets._session_generations[sid] = gen
+
+    write_count = 0
+
+    async def slow_save_unlocked(session_id):
+        nonlocal write_count
+        write_count += 1
+        await asyncio.sleep(0.05)
+        sockets.active_sessions.get(session_id, []).clear()
+        return 1
+
+    monkeypatch.setattr(sockets, "_save_buffer_unlocked", slow_save_unlocked)
+
+    r1, r2 = await asyncio.gather(
+        sockets.stop_and_save_session(sid, expected_generation=gen),
+        sockets.stop_and_save_session(sid, expected_generation=gen),
+    )
+    assert r1["ok"] is True and r2["ok"] is True
+    assert write_count == 1
+    assert (sid, gen) in sockets._closed_session_receipts
+
+
+@pytest.mark.asyncio
+async def test_join_session_returns_generation_and_receipt_pruning(monkeypatch):
+    """join_session ack returns generation idempotently; _prune_close_receipts bounds cache."""
+    import asyncio
+    from app.services import attendance_socket_service as sockets
+
+    subject_oid = ObjectId()
+    owner_id = str(ObjectId())
+    sid = "sess_join_ack_gen"
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid, "professor_ids": [owner_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "enter_room", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(sockets.sio, "emit", lambda *a, **kw: asyncio.sleep(0))
+    sockets._socket_users["t_join_ack"] = {"user_id": owner_id, "role": "teacher"}
+    sockets.active_sessions.pop(sid, None)
+    sockets.session_locations.pop(sid, None)
+    sockets._session_generations.pop(sid, None)
+
+    ack1 = await sockets.handle_join_session(
+        "t_join_ack", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    ack2 = await sockets.handle_join_session(
+        "t_join_ack", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    assert ack1["ok"] is True and ack2["ok"] is True
+    assert ack1["generation"] == ack2["generation"]
+
+    sockets._closed_session_receipts.clear()
+    sockets._closed_session_receipts[("expired", 1)] = {
+        "closed_at": 0.0,
+        "result": {"ok": True},
+    }
+    sockets._closed_session_receipts[("fresh", 2)] = {
+        "closed_at": 1000.0,
+        "result": {"ok": True},
+    }
+    sockets._prune_close_receipts(now=1000.0)
+    assert ("expired", 1) not in sockets._closed_session_receipts
+    assert ("fresh", 2) in sockets._closed_session_receipts
+
+    # Cleanup
+    sockets._closed_session_receipts.clear()
+    sockets.active_sessions.pop(sid, None)
+    sockets.session_locations.pop(sid, None)
+    sockets._session_generations.pop(sid, None)
+
+
+@pytest.mark.asyncio
+async def test_generation_epoch_isolates_across_process_restarts(monkeypatch):
+    """Different process epochs with the same counter value produce distinct generations."""
+    import asyncio
+    from itertools import count
+    from app.services import attendance_socket_service as sockets
+
+    subject_oid = ObjectId()
+    owner_id = str(ObjectId())
+    sid = "sess_restart_epoch"
+
+    class FakeSubjects:
+        async def find_one(self, query, *args, **kwargs):
+            return {"_id": subject_oid, "professor_ids": [owner_id]}
+
+    class FakeDB:
+        subjects = FakeSubjects()
+
+    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(sockets.sio, "enter_room", lambda *a, **kw: asyncio.sleep(0))
+    monkeypatch.setattr(sockets.sio, "emit", lambda *a, **kw: asyncio.sleep(0))
+    sockets._socket_users["t_epoch"] = {"user_id": owner_id, "role": "teacher"}
+    sockets.active_sessions.pop(sid, None)
+    sockets.session_locations.pop(sid, None)
+    sockets._session_generations.pop(sid, None)
+
+    monkeypatch.setattr(sockets, "_GENERATION_EPOCH", "epoch_one")
+    monkeypatch.setattr(sockets, "_generation_counter", count(1))
+    ack1 = await sockets.handle_join_session(
+        "t_epoch", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    assert ack1["generation"] == "epoch_one:1"
+    await sockets.stop_and_save_session(sid)
+
+    # Simulate process restart: new random epoch, counter resets to 1.
+    monkeypatch.setattr(sockets, "_GENERATION_EPOCH", "epoch_two")
+    monkeypatch.setattr(sockets, "_generation_counter", count(1))
+    ack2 = await sockets.handle_join_session(
+        "t_epoch", {"sessionId": sid, "subjectId": str(subject_oid)}
+    )
+    assert ack2["generation"] == "epoch_two:1"
+    assert ack2["generation"] != ack1["generation"]
+
+    # Old-epoch retry cannot close the restarted lifecycle.
+    stale = await sockets.handle_end_session(
+        "t_epoch", {"sessionId": sid, "generation": ack1["generation"]}
+    )
+    assert stale["ok"] is False
+    assert stale["status"] == "superseded"
+    assert sid in sockets.session_locations
+
+    await sockets.stop_and_save_session(sid)
+    sockets._closed_session_receipts.clear()

@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 from http.cookies import SimpleCookie
 from itertools import count
 import logging
+import secrets
 import time
 from datetime import datetime
 from typing import Dict, List, Any
@@ -50,8 +51,53 @@ _socket_users: Dict[str, Dict[str, Any]] = {}
 # Per-session lock serializing buffer flushes, joins, and stop_and_save_session
 _session_save_locks: Dict[str, asyncio.Lock] = {}
 _session_lock_refs: Dict[str, int] = {}
-_session_generations: Dict[str, int] = {}
+_session_generations: Dict[str, str] = {}
+_GENERATION_EPOCH = secrets.token_hex(8)
 _generation_counter = count(1)
+
+
+def _next_generation_id() -> str:
+    return f"{_GENERATION_EPOCH}:{next(_generation_counter)}"
+
+
+_CLOSE_RECEIPT_TTL_SECONDS = 900
+_MAX_CLOSE_RECEIPTS = 1000
+_closed_session_receipts: Dict[tuple, Dict[str, Any]] = {}
+
+
+def _prune_close_receipts(now: float | None = None) -> None:
+    current = time.monotonic() if now is None else now
+    expired_keys = [
+        key
+        for key, entry in _closed_session_receipts.items()
+        if current - entry["closed_at"] > _CLOSE_RECEIPT_TTL_SECONDS
+    ]
+    for key in expired_keys:
+        _closed_session_receipts.pop(key, None)
+    while len(_closed_session_receipts) >= _MAX_CLOSE_RECEIPTS:
+        oldest_key = next(iter(_closed_session_receipts))
+        _closed_session_receipts.pop(oldest_key, None)
+
+
+async def _authorize_session_control(
+    auth_user: Dict[str, Any], subject_id: Any, owner_id: Any
+) -> bool:
+    if auth_user.get("role") == "admin":
+        return True
+    if subject_id and ObjectId.is_valid(str(subject_id)):
+        subject = await db.subjects.find_one(
+            {"_id": ObjectId(str(subject_id))},
+            {"professor_ids": 1, "teacher_id": 1},
+        )
+        allowed_teachers = {
+            str(pid) for pid in (subject or {}).get("professor_ids", [])
+        }
+        if subject and subject.get("teacher_id") is not None:
+            allowed_teachers.add(str(subject["teacher_id"]))
+        return str(auth_user["user_id"]) in allowed_teachers
+    if owner_id:
+        return str(auth_user["user_id"]) == str(owner_id)
+    return True
 
 
 @asynccontextmanager
@@ -178,7 +224,7 @@ async def handle_join_session(sid, data):
         await sio.enter_room(sid, session_id)
 
         if session_id not in session_locations and session_id not in active_sessions:
-            _session_generations[session_id] = next(_generation_counter)
+            _session_generations[session_id] = _next_generation_id()
 
         session_locations[session_id] = {
             "lat": lat,
@@ -190,8 +236,12 @@ async def handle_join_session(sid, data):
         if session_id not in active_sessions:
             active_sessions[session_id] = []
 
+        generation = _session_generations.get(session_id)
+
     logger.info(f"Teacher {sid} joined session {session_id} for subject {subject_id}")
-    await sio.emit("session_joined", {"sessionId": session_id}, room=sid)
+    joined_payload = {"sessionId": session_id, "generation": generation}
+    await sio.emit("session_joined", joined_payload, room=sid)
+    return {"ok": True, **joined_payload}
 
 
 @sio.on("student_scan")
@@ -600,6 +650,7 @@ async def handle_end_session(sid, data):
         }
 
     session_id = data.get("sessionId") if isinstance(data, dict) else None
+    requested_generation = data.get("generation") if isinstance(data, dict) else None
     if not session_id:
         return {
             "ok": False,
@@ -610,29 +661,16 @@ async def handle_end_session(sid, data):
 
     session_info = session_locations.get(session_id)
     if not session_info:
-        await sio.emit("scan_error", {"message": "Session not found"}, room=sid)
-        return {
-            "ok": False,
-            "status": "error",
-            "message": "Session not found",
-            "status_code": 404,
-        }
-    expected_generation = _session_generations.get(session_id)
-
-    if auth_user.get("role") != "admin":
-        subject_id = session_info.get("subjectId")
-        owner_id = session_info.get("teacher_id")
-        if subject_id and ObjectId.is_valid(str(subject_id)):
-            subject = await db.subjects.find_one(
-                {"_id": ObjectId(str(subject_id))},
-                {"professor_ids": 1, "teacher_id": 1},
-            )
-            allowed_teachers = {
-                str(pid) for pid in (subject or {}).get("professor_ids", [])
-            }
-            if subject and subject.get("teacher_id") is not None:
-                allowed_teachers.add(str(subject["teacher_id"]))
-            if str(auth_user["user_id"]) not in allowed_teachers:
+        _prune_close_receipts()
+        receipt = (
+            _closed_session_receipts.get((session_id, requested_generation))
+            if requested_generation is not None
+            else None
+        )
+        if receipt is not None:
+            if not await _authorize_session_control(
+                auth_user, receipt.get("subjectId"), receipt.get("teacher_id")
+            ):
                 await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
                 return {
                     "ok": False,
@@ -640,16 +678,46 @@ async def handle_end_session(sid, data):
                     "message": "Forbidden",
                     "status_code": 403,
                 }
-        elif owner_id and str(auth_user["user_id"]) != str(owner_id):
-            await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
-            return {
-                "ok": False,
-                "status": "error",
-                "message": "Forbidden",
-                "status_code": 403,
-            }
+            return dict(receipt["result"])
+        await sio.emit("scan_error", {"message": "Session not found"}, room=sid)
+        return {
+            "ok": False,
+            "status": "error",
+            "message": "Session not found",
+            "status_code": 404,
+        }
+
+    expected_generation = _session_generations.get(session_id)
+
+    if not await _authorize_session_control(
+        auth_user, session_info.get("subjectId"), session_info.get("teacher_id")
+    ):
+        await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+        return {
+            "ok": False,
+            "status": "error",
+            "message": "Forbidden",
+            "status_code": 403,
+        }
+
+    if (
+        requested_generation is not None
+        and _session_generations.get(session_id) != requested_generation
+    ):
+        return {
+            "ok": False,
+            "status": "superseded",
+            "message": "Session already closed",
+            "details": "Session was replaced by a newer lifecycle.",
+            "pending": 0,
+        }
 
     if _session_generations.get(session_id) != expected_generation:
+        if session_id not in session_locations and expected_generation is not None:
+            _prune_close_receipts()
+            receipt = _closed_session_receipts.get((session_id, expected_generation))
+            if receipt is not None:
+                return dict(receipt["result"])
         return {
             "ok": False,
             "status": "superseded",
@@ -823,6 +891,13 @@ async def stop_and_save_session(session_id: str, expected_generation=None):
         expected_generation = _session_generations.get(session_id)
     async with _acquire_session_lock(session_id):
         if _session_generations.get(session_id) != expected_generation:
+            if session_id not in session_locations and expected_generation is not None:
+                _prune_close_receipts()
+                receipt = _closed_session_receipts.get(
+                    (session_id, expected_generation)
+                )
+                if receipt is not None:
+                    return dict(receipt["result"])
             return {
                 "ok": False,
                 "status": "superseded",
@@ -830,6 +905,16 @@ async def stop_and_save_session(session_id: str, expected_generation=None):
                 "details": "Session was replaced by a newer lifecycle.",
                 "pending": 0,
             }
+        if (
+            expected_generation is not None
+            and session_id not in session_locations
+            and not active_sessions.get(session_id)
+        ):
+            _prune_close_receipts()
+            receipt = _closed_session_receipts.get((session_id, expected_generation))
+            if receipt is not None:
+                return dict(receipt["result"])
+        session_snapshot = dict(session_locations.get(session_id) or {})
         try:
             saved = await _save_buffer_unlocked(session_id)
         except HTTPException as exc:
@@ -858,13 +943,24 @@ async def stop_and_save_session(session_id: str, expected_generation=None):
                 "details": "Retry pending",
                 "pending": len(active_sessions.get(session_id, [])),
             }
-        if not active_sessions.get(session_id):
-            active_sessions.pop(session_id, None)
-            session_locations.pop(session_id, None)
-        return {
+        result = {
             "ok": True,
             "status": "closed",
             "message": "Session closed",
             "details": f"Processed {saved} scans.",
             "pending": 0,
         }
+        if not active_sessions.get(session_id):
+            active_sessions.pop(session_id, None)
+            session_locations.pop(session_id, None)
+            if expected_generation is not None:
+                _prune_close_receipts()
+                _closed_session_receipts[(session_id, expected_generation)] = {
+                    "sessionId": session_id,
+                    "generation": expected_generation,
+                    "subjectId": session_snapshot.get("subjectId"),
+                    "teacher_id": session_snapshot.get("teacher_id"),
+                    "closed_at": time.monotonic(),
+                    "result": dict(result),
+                }
+        return result

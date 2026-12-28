@@ -526,3 +526,93 @@ async def test_socket_409_retains_scan_until_reconciled_then_retries_once(
     assert second["message"] == "Session closed"
     assert "s409" not in sockets.active_sessions
     assert await db.attendance.count_documents({}) == 1
+
+
+async def test_confirm_preserve_existing_present_against_real_ledger(
+    client, db, roster
+):
+    from bson import ObjectId
+
+    subject, present_student, teacher, _ = roster
+    absent_student = ObjectId()
+    await db.subjects.update_one(
+        {"_id": subject},
+        {
+            "$push": {
+                "students": {
+                    "student_id": absent_student,
+                    "attendance": {"present": 0, "absent": 0, "total": 0},
+                }
+            }
+        },
+    )
+
+    # 1. Persist present_student as present on 2026-01-06 via canonical ledger.
+    await confirm(client, roster, True, "2026-01-06")
+
+    # 2. Confirm with preserve_existing_present=True submitting present_student as absent.
+    res = await client.post(
+        "/attendance/confirm",
+        headers=teacher,
+        json={
+            "subject_id": str(subject),
+            "date": "2026-01-06",
+            "present_students": [],
+            "absent_students": [str(present_student), str(absent_student)],
+            "preserve_existing_present": True,
+        },
+    )
+    assert res.status_code == 200, res.text
+
+    # present_student remains present=True; absent_student is recorded absent=False.
+    p_doc = await db.attendance.find_one(
+        {"subject_id": subject, "student_id": present_student, "date": "2026-01-06"}
+    )
+    a_doc = await db.attendance.find_one(
+        {"subject_id": subject, "student_id": absent_student, "date": "2026-01-06"}
+    )
+    assert p_doc is not None and p_doc["present"] is True
+    assert a_doc is not None and a_doc["present"] is False
+
+    daily = await db.attendance_daily.find_one({"subjectId": subject})
+    day_summary = daily["daily"]["2026-01-06"]
+    assert day_summary["present"] == 1
+    assert day_summary["absent"] == 1
+    assert day_summary["total"] == 2
+    assert day_summary["percentage"] == 50.0
+
+    subj_doc = await db.subjects.find_one({"_id": subject})
+    by_sid = {s["student_id"]: s["attendance"] for s in subj_doc["students"]}
+    assert by_sid[present_student]["present"] == 1
+    assert by_sid[present_student]["absent"] == 0
+    assert by_sid[present_student]["total"] == 1
+    assert by_sid[present_student]["percentage"] == 100.0
+    assert by_sid[absent_student]["present"] == 0
+    assert by_sid[absent_student]["absent"] == 1
+    assert by_sid[absent_student]["total"] == 1
+    assert by_sid[absent_student]["percentage"] == 0.0
+
+    # 3. Default preserve_existing_present=False still allows intentional correction.
+    res2 = await client.post(
+        "/attendance/confirm",
+        headers=teacher,
+        json={
+            "subject_id": str(subject),
+            "date": "2026-01-06",
+            "present_students": [],
+            "absent_students": [str(present_student)],
+        },
+    )
+    assert res2.status_code == 200, res2.text
+    p_doc_after = await db.attendance.find_one(
+        {"subject_id": subject, "student_id": present_student, "date": "2026-01-06"}
+    )
+    assert p_doc_after["present"] is False
+    subj_doc_after = await db.subjects.find_one({"_id": subject})
+    by_sid_after = {
+        s["student_id"]: s["attendance"] for s in subj_doc_after["students"]
+    }
+    assert by_sid_after[present_student]["present"] == 0
+    assert by_sid_after[present_student]["absent"] == 1
+    assert by_sid_after[present_student]["total"] == 1
+    assert by_sid_after[present_student]["percentage"] == 0.0

@@ -60,14 +60,8 @@ export default function LiveAttendanceModal({
   const flushStorageKey = `live_attendance_flushed_${sessionId}`;
   const isMounted = React.useRef(true);
   const isSavingRef = React.useRef(false);
-  const socketFlushedRef = React.useRef((() => {
-    try {
-      return typeof window !== "undefined" &&
-        window.sessionStorage?.getItem(flushStorageKey) === "1";
-    } catch {
-      return false;
-    }
-  })());
+  const sessionGenerationRef = React.useRef(null);
+  const socketFlushedRef = React.useRef(null);
 
   // Timer state for QR refresh
   const [timeLeft, setTimeLeft] = useState(60);
@@ -144,12 +138,35 @@ export default function LiveAttendanceModal({
   // Socket connection
   useEffect(() => {
     const onConnect = () => {
+      sessionGenerationRef.current = null;
       const payload = { sessionId, subjectId };
       if (teacherLocation) {
           payload.latitude = teacherLocation.latitude;
           payload.longitude = teacherLocation.longitude;
       }
-      socket.emit("join_session", payload);
+      socket.emit("join_session", payload, (ack) => {
+        if (
+          ack?.sessionId === sessionId &&
+          ack?.generation !== undefined &&
+          ack?.generation !== null
+        ) {
+          sessionGenerationRef.current = ack.generation;
+        }
+      });
+    };
+
+    const onSocketDisconnect = () => {
+      sessionGenerationRef.current = null;
+    };
+
+    const onSessionJoined = (data) => {
+      if (
+        data?.sessionId === sessionId &&
+        data?.generation !== undefined &&
+        data?.generation !== null
+      ) {
+        sessionGenerationRef.current = data.generation;
+      }
     };
 
     const onStudentScanned = (data) => {
@@ -198,6 +215,8 @@ export default function LiveAttendanceModal({
     };
 
     socket.on("connect", onConnect);
+    socket.on("disconnect", onSocketDisconnect);
+    socket.on("session_joined", onSessionJoined);
     socket.on("student_scanned", onStudentScanned);
     socket.on("session_save_error", onSessionSaveError);
     socket.on("scan_error", onScanError);
@@ -217,6 +236,8 @@ export default function LiveAttendanceModal({
 
     return () => {
       socket.off("connect", onConnect);
+      socket.off("disconnect", onSocketDisconnect);
+      socket.off("session_joined", onSessionJoined);
       socket.off("student_scanned", onStudentScanned);
       socket.off("session_save_error", onSessionSaveError);
       socket.off("scan_error", onScanError);
@@ -224,13 +245,127 @@ export default function LiveAttendanceModal({
     };
   }, [sessionId, subjectId, teacherLocation]);
 
-  const emitEndSessionWithAck = () =>
+  const recoverSessionGeneration = () =>
     new Promise((resolve) => {
+      if (
+        sessionGenerationRef.current !== null &&
+        sessionGenerationRef.current !== undefined
+      ) {
+        resolve(sessionGenerationRef.current);
+        return;
+      }
       if (!socket.connected) {
-        resolve({ ok: true, status: "disconnected_skip" });
+        resolve(null);
         return;
       }
 
+      let settled = false;
+      const finish = (gen) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.off("session_joined", onJoined);
+        resolve(gen ?? null);
+      };
+
+      const onJoined = (data) => {
+        if (
+          data?.sessionId === sessionId &&
+          data?.generation !== undefined &&
+          data?.generation !== null
+        ) {
+          sessionGenerationRef.current = data.generation;
+          finish(data.generation);
+        }
+      };
+
+      const timer = setTimeout(() => {
+        finish(sessionGenerationRef.current);
+      }, Math.min(1500, endSessionTimeoutMs));
+
+      socket.on("session_joined", onJoined);
+      const payload = { sessionId, subjectId };
+      if (teacherLocation) {
+        payload.latitude = teacherLocation.latitude;
+        payload.longitude = teacherLocation.longitude;
+      }
+      socket.emit("join_session", payload, (ack) => {
+        if (
+          ack?.sessionId === sessionId &&
+          ack?.generation !== undefined &&
+          ack?.generation !== null
+        ) {
+          sessionGenerationRef.current = ack.generation;
+          finish(ack.generation);
+        }
+      });
+    });
+
+  const ensureSocketConnected = () =>
+    new Promise((resolve) => {
+      if (socket.connected) {
+        resolve(true);
+        return;
+      }
+
+      let settled = false;
+      const finish = (connected) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.off("connect", onConnected);
+        resolve(connected);
+      };
+
+      const onConnected = () => finish(true);
+
+      const timer = setTimeout(() => {
+        finish(Boolean(socket.connected));
+      }, Math.min(1500, endSessionTimeoutMs));
+
+      socket.on("connect", onConnected);
+      socket.connect();
+    });
+
+  const isGenerationAlreadyFlushed = (generation) => {
+    if (generation === null || generation === undefined) return false;
+    if (socketFlushedRef.current === generation) return true;
+    try {
+      return (
+        typeof window !== "undefined" &&
+        window.sessionStorage?.getItem(flushStorageKey) === String(generation)
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  const emitEndSessionWithAck = async () => {
+    const connected = await ensureSocketConnected();
+    if (!connected) {
+      return {
+        ok: false,
+        status: "disconnected",
+        details: "Socket is disconnected. Reconnect and retry save.",
+      };
+    }
+
+    const generation = await recoverSessionGeneration();
+    if (generation === null || generation === undefined) {
+      return {
+        ok: false,
+        status: "missing_generation",
+        details:
+          "Session lifecycle handshake is still syncing. Please retry.",
+      };
+    }
+
+    if (isGenerationAlreadyFlushed(generation)) {
+      socketFlushedRef.current = generation;
+      return { ok: true, status: "already_flushed", generation };
+    }
+
+    return new Promise((resolve) => {
       let settled = false;
       const finish = (res) => {
         if (settled) return;
@@ -257,10 +392,15 @@ export default function LiveAttendanceModal({
       }, endSessionTimeoutMs);
 
       socket.on("disconnect", onDisconnect);
-      socket.emit("end_session", { sessionId }, (ack) => {
-        finish(ack || { ok: false, status: "error", details: "Session save failed." });
+      socket.emit("end_session", { sessionId, generation }, (ack) => {
+        finish(
+          ack
+            ? { ...ack, generation }
+            : { ok: false, status: "error", details: "Session save failed." }
+        );
       });
     });
+  };
 
   const handleStopAndSave = async () => {
     if (isSavingRef.current) return;
@@ -271,7 +411,13 @@ export default function LiveAttendanceModal({
     const toastId = toast.loading("Saving attendance data...");
 
     try {
-      if (!socketFlushedRef.current && socket.connected) {
+      const currentGen = sessionGenerationRef.current;
+      const alreadyFlushedInMemory =
+        currentGen !== null &&
+        currentGen !== undefined &&
+        socketFlushedRef.current === currentGen;
+
+      if (!alreadyFlushedInMemory) {
         const ack = await emitEndSessionWithAck();
         if (!ack || ack.ok === false || ack.message === "Session not saved") {
           const isPending =
@@ -285,11 +431,14 @@ export default function LiveAttendanceModal({
           toast.error(errMsg, { id: toastId });
           return;
         }
-        socketFlushedRef.current = true;
-        try {
-          window.sessionStorage?.setItem(flushStorageKey, "1");
-        } catch {
-          // Ignore storage errors
+        const flushedGen = ack.generation ?? sessionGenerationRef.current;
+        if (flushedGen !== null && flushedGen !== undefined) {
+          socketFlushedRef.current = flushedGen;
+          try {
+            window.sessionStorage?.setItem(flushStorageKey, String(flushedGen));
+          } catch {
+            // Ignore storage errors
+          }
         }
       }
 
@@ -347,6 +496,7 @@ export default function LiveAttendanceModal({
       } catch {
         // Ignore storage errors
       }
+      socketFlushedRef.current = null;
 
       if (isMounted.current) {
         toast.success("Session saved successfully!", { id: toastId });

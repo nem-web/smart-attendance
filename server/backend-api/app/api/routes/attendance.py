@@ -984,15 +984,15 @@ async def confirm_attendance(
     if payload.preserve_existing_present and absent_set:
         existing_present_docs = await db.attendance.find(
             {
-                "subjectId": subject_oid,
+                "subject_id": subject_oid,
                 "date": date_str,
                 "period": 0,
                 "present": True,
-                "studentId": {"$in": list(absent_set)},
+                "student_id": {"$in": list(absent_set)},
             },
-            {"studentId": 1},
+            {"student_id": 1},
         ).to_list(length=None)
-        already_present = {doc["studentId"] for doc in existing_present_docs}
+        already_present = {doc["student_id"] for doc in existing_present_docs}
         absent_set = absent_set - already_present
 
     marks = {**dict.fromkeys(present_set, True), **dict.fromkeys(absent_set, False)}
