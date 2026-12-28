@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 attendance_col = db["attendance"]
 qr_attendance_col = db["qr_attendance"]  # dedicated collection for QR-based records
 
+
 async def ensure_qr_attendance_indexes():
     await qr_attendance_col.create_index(
         [
@@ -182,8 +183,6 @@ async def validate_qr_and_mark(
             detail="Attendance already marked for this course today",
         )
 
-
-
     # ── Step 5: Replay protection (nonce) ───────────────────────
     # `consume_nonce` is atomic: it returns True only the first time
     # this nonce is seen.  Consumed AFTER the duplicate check so we
@@ -232,8 +231,6 @@ async def validate_qr_and_mark(
 
     if location:
         record["location"] = location
-
-
 
     try:
         result = await qr_attendance_col.insert_one(record)
