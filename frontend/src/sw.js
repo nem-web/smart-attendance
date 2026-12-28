@@ -4,13 +4,18 @@ import { registerRoute } from 'workbox-routing'
 import { NetworkFirst } from 'workbox-strategies'
 import { ExpirationPlugin } from 'workbox-expiration'
 import { CacheableResponsePlugin } from 'workbox-cacheable-response'
-import { openDB } from 'idb'
 import {
   PUBLIC_API_CACHE_NAME,
   createPublicApiRouteMatcher,
   purgeLegacyApiCaches,
 } from './swCachePolicy'
 import { toLocalDate } from './utils/localDate'
+import {
+  deleteOfflineAttendance,
+  getAllOfflineAttendance,
+  getAttendanceOwner,
+  getOfflineSession,
+} from './utils/offlineStorage'
 
 cleanupOutdatedCaches()
 
@@ -62,37 +67,39 @@ self.addEventListener('sync', (event) => {
   }
 });
 
-async function syncAttendance() {
-  const db = await openDB('attendance-db', 1);
-  const tx = db.transaction('offline-confirmations', 'readonly');
-  const store = tx.objectStore('offline-confirmations');
-  const items = await store.getAll();
-  await tx.done;
+// One run at a time, so an item is not sent twice
+let lastSync = Promise.resolve();
+function syncAttendance() {
+  lastSync = lastSync.catch(() => {}).then(sendQueuedAttendance);
+  return lastSync;
+}
 
-  for (const item of items) {
+async function sendQueuedAttendance() {
+  for (const item of await getAllOfflineAttendance()) {
     try {
+      // Read again for every item: the user may log out while this runs
+      const session = await getOfflineSession();
+      if (!session) return;
+      if (getAttendanceOwner(item) !== session.owner) continue;
+
       const response = await fetch(`${apiUrl}/api/attendance/confirm`, {
         method: 'POST', // Ensure POST
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': item.token ? `Bearer ${item.token}` : ''
+          'Authorization': `Bearer ${session.token}`
         },
         body: JSON.stringify({
           subject_id: item.subject_id,
           // Items saved by older versions have no date, so use the day they were saved
-          date: item.date ?? toLocalDate(new Date(item.timestamp)),
+          date: item.date || toLocalDate(new Date(item.timestamp)),
           present_students: item.present_students,
           absent_students: item.absent_students
         })
       });
 
       if (response.ok) {
-        // Re-open DB to delete
-        const dbWrite = await openDB('attendance-db', 1);
-        const deleteTx = dbWrite.transaction('offline-confirmations', 'readwrite');
-        await deleteTx.objectStore('offline-confirmations').delete(item.id);
-        await deleteTx.done;
-        
+        await deleteOfflineAttendance(item.id);
+
         // Notify clients about successful sync
         const clients = await self.clients.matchAll();
         clients.forEach(client => {

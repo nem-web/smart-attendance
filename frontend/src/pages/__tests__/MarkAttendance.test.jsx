@@ -29,6 +29,7 @@ vi.mock('../../api/teacher', () => ({
 vi.mock('../../utils/offlineStorage', () => ({
     saveOfflineAttendance: vi.fn(),
     getOfflineAttendanceCount: vi.fn().mockResolvedValue(0),
+    updateOfflineSession: vi.fn(),
 }));
 
 // Mock toast notifications
@@ -140,6 +141,17 @@ describe('MarkAttendance Component', () => {
             );
         });
         expect(api.post).not.toHaveBeenCalled();
+    });
+
+    it('goes back to today when the date is cleared', async () => {
+        renderComponent();
+        const input = await screen.findByDisplayValue(/^\d{4}-\d{2}-\d{2}$/);
+        const today = input.value;
+
+        fireEvent.change(input, { target: { value: '2026-01-05' } });
+        fireEvent.change(input, { target: { value: '' } });
+
+        expect(input).toHaveValue(today);
     });
 
     it('shows a success notification after successful submission', async () => {
