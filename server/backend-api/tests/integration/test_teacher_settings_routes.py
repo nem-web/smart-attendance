@@ -16,6 +16,7 @@ async def test_manage_schedule(client: AsyncClient, auth_token, db):
         "name": "Mathematics",
         "code": "MATH101",
         "teacher_id": teacher_id,
+        "professor_ids": [teacher_id],
         "students": [],
     }
     result = await db.subjects.insert_one(subject_doc)
