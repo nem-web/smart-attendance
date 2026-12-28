@@ -14,6 +14,7 @@ const navLinks = [
   { to: "/reports", label: "reports" },
   { to: "/manage-schedule", label: "schedule" },
   { to: "/messaging", label: "messaging" },
+  { to: "/contributors", label: "contributors" },
 ];
 
 export default function Header() {
@@ -51,7 +52,7 @@ export default function Header() {
         <div className="flex items-center gap-3">
           <button
             onClick={() => setMenuOpen((v) => !v)}
-            className="lg:hidden p-2 rounded-lg text-[var(--text-body)] hover:bg-[var(--bg-secondary)]"
+            className="xl:hidden p-2 rounded-lg text-[var(--text-body)] hover:bg-[var(--bg-secondary)]"
             aria-label={menuOpen ? "Close menu" : "Open menu"}
             aria-expanded={menuOpen}
             aria-controls="mobile-menu"
@@ -68,12 +69,12 @@ export default function Header() {
         </div>
 
         {/* Center */}
-        <nav className="hidden lg:flex items-center gap-1">
+        <nav className="hidden xl:flex items-center gap-1">
           {navLinks.map((link) => (
             <Link
               key={link.to}
               to={link.to}
-              className={`px-3 py-2 rounded-lg text-sm font-semibold ${
+              className={`px-1.5 2xl:px-3 py-2 rounded-lg text-sm font-semibold ${
                 isActive(link.to)
                   ? "text-[var(--primary)] bg-[var(--action-info-bg)]/10"
                   : "text-[var(--text-body)] hover:text-[var(--primary)] hover:bg-[var(--bg-secondary)]"
@@ -135,7 +136,7 @@ export default function Header() {
       {menuOpen && (
         <nav 
           id="mobile-menu"
-          className="lg:hidden bg-[var(--bg-card)] px-4 pb-4 pt-2 space-y-1 border-t border-[var(--border-color)]"
+          className="xl:hidden bg-[var(--bg-card)] px-4 pb-4 pt-2 space-y-1 border-t border-[var(--border-color)]"
           role="navigation"
           aria-label="Mobile navigation"
         >
