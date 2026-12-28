@@ -66,7 +66,10 @@ oauth = OAuth()
     override_defaults=True,
 )
 async def register(
-    request: Request, response: Response, payload: RegisterRequest, background_tasks: BackgroundTasks
+    request: Request,
+    response: Response,
+    payload: RegisterRequest,
+    background_tasks: BackgroundTasks,
 ):
     # Check existing user
     existing = await db.users.find_one({"email": payload.email})
@@ -313,7 +316,9 @@ async def login(request: Request, response: Response, payload: LoginRequest):
 
 @router.post("/refresh-token", response_model=UserResponse)
 @limiter.limit("5/minute")
-async def refresh_token_endpoint(request: Request, response: Response, payload: RefreshTokenRequest):
+async def refresh_token_endpoint(
+    request: Request, response: Response, payload: RefreshTokenRequest
+):
     try:
         decoded = decode_jwt(payload.refresh_token)
         if decoded.get("type") != "refresh":
@@ -515,7 +520,9 @@ async def forgot_password(
 @router.post("/verify-otp", response_model=VerifyOtpResponse)
 @limiter.limit("3/minute")  # Per IP: 3 attempts per minute
 @limiter.limit("10/hour")  # Per IP: 10 attempts per hour
-async def verify_otp(request: Request, response: Response, payload: VerifyOtpRequest) -> dict:
+async def verify_otp(
+    request: Request, response: Response, payload: VerifyOtpRequest
+) -> dict:
     """
     Verify the OTP sent to the user's email.
 
@@ -564,7 +571,9 @@ async def verify_otp(request: Request, response: Response, payload: VerifyOtpReq
 @router.post("/reset-password", response_model=ResetPasswordResponse)
 @limiter.limit("3/minute")  # Per IP: 3 attempts per minute
 @limiter.limit("10/hour")  # Per IP: 10 attempts per hour
-async def reset_password(request: Request, response: Response, payload: ResetPasswordRequest) -> dict:
+async def reset_password(
+    request: Request, response: Response, payload: ResetPasswordRequest
+) -> dict:
     """
     Set a new password after OTP verification.
 
@@ -662,24 +671,87 @@ async def verify_email(token: str = Query(...)):
     return RedirectResponse(url=f"{FRONTEND_BASE_URL}/login?verified=true")
 
 
+
+async def _send_resend_verification_email(
+    user: dict,
+    email: str,
+    verification_token: str,
+    verify_link: str,
+):
+    """Send verification email and restore previous token fields on failure."""
+    try:
+        await BrevoEmailService.send_verification_email(
+            to_email=email,
+            user=user.get("name", ""),
+            verification_link=verify_link,
+        )
+
+    except Exception:
+        logger.exception("Failed to resend verification email to %s", email)
+
+        restore_set = {}
+        restore_unset = {}
+
+        for field in ("verification_token", "verification_expiry"):
+            if field in user:
+                restore_set[field] = user[field]
+            else:
+                restore_unset[field] = ""
+
+        restore_update = {}
+        if restore_set:
+            restore_update["$set"] = restore_set
+        if restore_unset:
+            restore_update["$unset"] = restore_unset
+
+        if restore_update:
+            try:
+                await db.users.update_one(
+                    {
+                        "_id": user["_id"],
+                        "verification_token": verification_token,
+                    },
+                    restore_update,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to restore verification token for %s", email
+                )
+
+
 @router.post("/resend-verification")
-async def resend_verification_email(email: str, background_tasks: BackgroundTasks):
+@limiter.limit(
+    "5/minute",
+    key_func=get_client_ip_for_rate_limit,
+    override_defaults=True,
+)
+@limiter.limit(
+    "10/hour",
+    key_func=get_client_ip_for_rate_limit,
+    override_defaults=True,
+)
+async def resend_verification_email(
+    request: Request,
+    response: Response,
+    background_tasks: BackgroundTasks,
+    email: str,
+):
     """
-    Resend verification email for users who didn't receive it.
-    Useful when email fails on Render or other cloud platforms.
+    Resend verification email without exposing whether an account exists.
     """
+    generic_response = {
+        "message": "If an eligible account exists, a verification email will be sent."
+    }
+
     user = await db.users.find_one({"email": email})
-    
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-    
-    if user.get("is_verified", False):
-        raise HTTPException(status_code=400, detail="Email already verified")
-    
-    # Generate new token if expired or missing
+
+    # Do not reveal whether the account exists or is already verified.
+    if not user or user.get("is_verified", False):
+        return generic_response
+
     verification_token = secrets.token_urlsafe(32)
     verification_expiry = datetime.now(timezone.utc) + timedelta(hours=24)
-    
+
     await db.users.update_one(
         {"_id": user["_id"]},
         {
@@ -689,23 +761,20 @@ async def resend_verification_email(email: str, background_tasks: BackgroundTask
             }
         },
     )
-    
-    verify_link = f"{BACKEND_BASE_URL}/auth/verify-email?token={verification_token}"
-    
-    try:
-        background_tasks.add_task(
-            send_verification_email,
-            to_email=email,
-            verification_link=verify_link,
-        )
-        return {"message": "Verification email resent successfully. Please check your inbox."}
-    except Exception as e:
-        print(f"Failed to resend verification email: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to send verification email. Please try again later."
-        )
 
+    verify_link = (
+        f"{BACKEND_BASE_URL}/auth/verify-email?token={verification_token}"
+    )
+
+    background_tasks.add_task(
+        _send_resend_verification_email,
+        user,
+        email,
+        verification_token,
+        verify_link,
+    )
+
+    return generic_response
 
 oauth.register(
     name="google",
@@ -1050,7 +1119,10 @@ async def logout(request: Request):
         raise HTTPException(status_code=401, detail="Invalid token")
 
     try:
-        user = await db.users.find_one({"_id": obj_id}, {"role": 1, "current_active_session": 1})
+        user = await db.users.find_one(
+            {"_id": obj_id},
+            {"role": 1, "current_active_session": 1},
+        )
 
         if not user:
             logger.warning("Logout attempted for non-existent user: %s", user_id)
@@ -1080,7 +1152,9 @@ async def logout(request: Request):
             update_query["$unset"] = {"current_active_session": 1}
 
         if user.get("role") == "student":
-            update_query.setdefault("$set", {})["last_logout_time"] = datetime.now(timezone.utc)
+            update_query.setdefault("$set", {})[
+                "last_logout_time"
+            ] = datetime.now(timezone.utc)
 
         if update_query:
             await db.users.update_one({"_id": obj_id}, update_query)
