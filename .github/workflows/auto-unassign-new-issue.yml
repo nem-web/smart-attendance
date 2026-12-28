@@ -1,0 +1,177 @@
+
+name: Prevent Multiple Active Issue Assignments
+
+on:
+  issues:
+    types: [assigned]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: assignment-guard-${{ github.event.assignee.login }}
+  queue: max
+
+jobs:
+  check:
+    name: Check Previous Assignments
+    if: >-
+      github.event.issue.pull_request == null &&
+      github.event.assignee != null &&
+      github.event.assignee.type != 'Bot'
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check assignments and unassign from new issue if necessary
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const currentIssue = context.payload.issue.number;
+            const login = context.payload.assignee.login;
+
+            core.info(`Checking assignments for @${login}`);
+            core.info(`New assignment: #${currentIssue}`);
+
+            // Fetch all open issues assigned to this contributor.
+            const assignedIssues = await github.paginate(
+              github.rest.issues.listForRepo,
+              {
+                owner,
+                repo,
+                assignee: login,
+                state: 'open',
+                per_page: 100
+              }
+            );
+
+            // Check whether the contributor has an open PR
+            // referencing the given issue.
+            async function hasOpenPR(issueNumber) {
+              const result = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $number) {
+                      timelineItems(
+                        first: 100,
+                        itemTypes: [CROSS_REFERENCED_EVENT]
+                      ) {
+                        nodes {
+                          ... on CrossReferencedEvent {
+                            source {
+                              __typename
+                              ... on PullRequest {
+                                state
+                                author {
+                                  login
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              `, {
+                owner,
+                repo,
+                number: issueNumber
+              });
+
+              const nodes =
+                result.repository.issue.timelineItems.nodes || [];
+
+              return nodes.some(item =>
+                item.source?.__typename === 'PullRequest' &&
+                item.source.state === 'OPEN' &&
+                item.source.author?.login.toLowerCase() === login.toLowerCase()
+              );
+            }
+
+            // Find previously assigned issues without an open PR.
+            const previousPending = [];
+
+            for (const issue of assignedIssues) {
+              // Ignore the newly assigned issue and PRs.
+              if (
+                issue.number === currentIssue ||
+                issue.pull_request
+              ) {
+                continue;
+              }
+
+              const hasPR = await hasOpenPR(issue.number);
+
+              if (!hasPR) {
+                previousPending.push(issue.number);
+                core.info(`Pending previous issue found: #${issue.number}`);
+              }
+            }
+
+            // If no previous pending issues exist, allow assignment.
+            if (previousPending.length === 0) {
+              core.info(`Assignment allowed for @${login}.`);
+              return;
+            }
+
+            // Confirm contributor is still assigned to the new issue.
+            const { data: latestIssue } =
+              await github.rest.issues.get({
+                owner,
+                repo,
+                issue_number: currentIssue
+              });
+
+            const stillAssigned = latestIssue.assignees.some(
+              assignee =>
+                assignee.login.toLowerCase() === login.toLowerCase()
+            );
+
+            if (!stillAssigned) {
+              core.info('Contributor is no longer assigned. Skipping.');
+              return;
+            }
+
+            // IMPORTANT:
+            // Remove contributor ONLY from the newly assigned issue.
+            // Previous assignments remain untouched.
+            await github.rest.issues.removeAssignees({
+              owner,
+              repo,
+              issue_number: currentIssue,
+              assignees: [login]
+            });
+
+            const previousIssuesText = previousPending
+              .map(number => `- #${number}`)
+              .join('\n');
+
+            // Notify contributor on the new issue.
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: currentIssue,
+              body:
+                `Hi @${login}! 👋\n\n` +
+                `Your assignment to this issue has been automatically removed ` +
+                `because you already have previous assigned issues without an open PR.\n\n` +
+                `**Your pending assignments:**\n` +
+                `${previousIssuesText}\n\n` +
+                `**What to do next:**\n` +
+                `1. Complete your existing assigned issue(s).\n` +
+                `2. Submit a PR referencing the relevant issue(s).\n` +
+                `3. Once you have an open PR, you can request another issue.\n\n` +
+                `Your previous assignments have NOT been changed.\n\n` +
+                `Thank you for contributing to Smart Attendance! 🚀`
+            });
+
+            core.warning(
+              `@${login} was unassigned from new issue #${currentIssue}.`
+            );
+
+            core.info(
+              `Previous assignments preserved: ${previousPending.join(', ')}`
+            );
