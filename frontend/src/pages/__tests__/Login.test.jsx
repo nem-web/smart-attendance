@@ -102,7 +102,7 @@ describe('Login Page', () => {
         await waitFor(() => {
             expect(global.fetch).toHaveBeenCalledTimes(1);
             expect(global.fetch).toHaveBeenCalledWith(
-                expect.stringContaining('/auth/login'),
+                expect.stringMatching(/^(?:https?:\/\/[^/]+)?\/api\/auth\/login$/),
                 expect.objectContaining({
                     method: 'POST',
                     body: JSON.stringify({ email: 'teacher@test.com', password: 'password123' })
