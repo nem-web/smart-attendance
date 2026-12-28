@@ -7,7 +7,7 @@ import io
 import csv
 import re
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Depends, Query
@@ -29,13 +29,11 @@ from reportlab.lib.enums import TA_CENTER
 
 from app.db.mongo import db
 from app.api.deps import get_current_teacher
+from app.services.attendance_daily import apply_date_range
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/reports", tags=["Reports"])
-
-# Maximum number of attendance records to load into memory at once
-MAX_RECORDS = 10000
 
 # Default attendance threshold percentage for "Good" status
 DEFAULT_ATTENDANCE_THRESHOLD = 75
@@ -131,71 +129,17 @@ async def _get_subject_and_validate(subject_id: str, current_teacher: dict):
     return subject, teacher_id
 
 
-async def _get_attendance_and_students(
-    subject_id: str,
-    start_date: Optional[str],
-    end_date: Optional[str],
-):
-    """Query attendance records and build a student lookup dict.
+def _check_date_range(start_date: Optional[date], end_date: Optional[date]):
+    if start_date and end_date and start_date > end_date:
+        raise HTTPException(
+            status_code=400, detail="end_date must be on or after start_date"
+        )
 
-    Returns:
-        tuple: (attendance_records, students_dict, was_truncated)
-    """
-    query = {"subject_id": ObjectId(subject_id)}
 
-    # Convert string dates to datetime objects for proper MongoDB comparison.
-    date_filter = {}
-    if start_date:
-        try:
-            date_filter["$gte"] = datetime.strptime(start_date, "%Y-%m-%d")
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid date format for start_date. Expected YYYY-MM-DD.",
-            )
-    if end_date:
-        try:
-            # Set to end of day so the entire last day is included
-            end_dt = datetime.strptime(end_date, "%Y-%m-%d")
-            date_filter["$lte"] = end_dt.replace(hour=23, minute=59, second=59)
-        except ValueError:
-            raise HTTPException(
-                status_code=400,
-                detail="Invalid date format for end_date. Expected YYYY-MM-DD.",
-            )
-    if date_filter:
-        query["date"] = date_filter
-
-    attendance_records = await (
-        db.attendance.find(query).sort("date", -1).to_list(length=MAX_RECORDS)
+def _missing_days_note(days: int) -> str:
+    return (
+        f"Not included: {days} day(s) in this range have no record of who was present."
     )
-
-    was_truncated = len(attendance_records) >= MAX_RECORDS
-
-    # Safely collect student IDs (skip records missing the field)
-    student_ids = []
-    for record in attendance_records:
-        sid = record.get("student_id")
-        if sid:
-            student_ids.append(sid)
-
-    # Deduplicate before querying
-    unique_ids = list(set(str(sid) for sid in student_ids))
-    object_ids = []
-    for sid in unique_ids:
-        try:
-            object_ids.append(ObjectId(sid))
-        except (InvalidId, Exception):
-            pass
-
-    students = {}
-    if object_ids:
-        students_cursor = db.users.find({"_id": {"$in": object_ids}})
-        students = {
-            str(s["_id"]): s for s in await students_cursor.to_list(length=None)
-        }
-
-    return attendance_records, students, was_truncated
 
 
 def _add_page_footer(canvas, doc, school_name):
@@ -231,22 +175,62 @@ def _resolve_student_roll(student_profile: dict) -> str:
     return str(roll)
 
 
+@router.get("/preview")
+async def preview_report(
+    subject_id: str = Query(..., description="Subject ID"),
+    start_date: Optional[date] = Query(None, description="Start date (YYYY-MM-DD)"),
+    end_date: Optional[date] = Query(
+        None, description="Last date, included (YYYY-MM-DD)"
+    ),
+    current_teacher: dict = Depends(get_current_teacher),
+):
+    """Return the verified students and the counters that the exports contain."""
+    _check_date_range(start_date, end_date)
+    subject, _ = await _get_subject_and_validate(subject_id, current_teacher)
+    missing_days = await apply_date_range(subject, start_date, end_date)
+
+    verified = [s for s in subject.get("students", []) if s.get("verified", False)]
+    ids = [s["student_id"] for s in verified]
+    profiles = {
+        s["userId"]: s async for s in db.students.find({"userId": {"$in": ids}})
+    }
+    users = {u["_id"]: u async for u in db.users.find({"_id": {"$in": ids}})}
+
+    return {
+        "students": [
+            {
+                "student_id": str(s["student_id"]),
+                "name": users.get(s["student_id"], {}).get("name", "Unknown"),
+                "roll": _resolve_student_roll(profiles.get(s["student_id"], {})),
+                "present": s.get("attendance", {}).get("present", 0),
+                "absent": s.get("attendance", {}).get("absent", 0),
+            }
+            for s in verified
+        ],
+        "days_without_details": missing_days,
+    }
+
+
 @router.get("/export/pdf")
 async def export_attendance_pdf(
     subject_id: str = Query(..., description="Subject ID"),
-    start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
-    end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
+    start_date: Optional[date] = Query(None, description="Start date (YYYY-MM-DD)"),
+    end_date: Optional[date] = Query(
+        None, description="Last date, included (YYYY-MM-DD)"
+    ),
     current_teacher: dict = Depends(get_current_teacher),
 ):
     """Export attendance report as a professional PDF document.
 
     Generates aggregated statistics for verified students.
     """
+    _check_date_range(start_date, end_date)
     try:
         # --- Validate subject & teacher access ---
         subject, teacher_id = await _get_subject_and_validate(
             subject_id, current_teacher
         )
+        missing_days = await apply_date_range(subject, start_date, end_date)
 
         # --- Get teacher name ---
         teacher = await db.users.find_one({"_id": ObjectId(teacher_id)})
@@ -351,6 +335,8 @@ async def export_attendance_pdf(
             )
         )
         elements.append(metadata_table)
+        if missing_days:
+            elements.append(Paragraph(_missing_days_note(missing_days), header_style))
         elements.append(Spacer(1, 20))
 
         # --- Attendance Statistics Table ---
@@ -496,19 +482,23 @@ async def export_attendance_pdf(
 @router.get("/export/csv")
 async def export_attendance_csv(
     subject_id: str = Query(..., description="Subject ID"),
-    start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
-    end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
+    start_date: Optional[date] = Query(None, description="Start date (YYYY-MM-DD)"),
+    end_date: Optional[date] = Query(
+        None, description="Last date, included (YYYY-MM-DD)"
+    ),
     current_teacher: dict = Depends(get_current_teacher),
 ):
     """Export attendance report as a CSV file.
 
     Generates aggregated attendance statistics per student.
     """
+    _check_date_range(start_date, end_date)
     try:
         # --- Validate subject & teacher access ---
         subject, teacher_id = await _get_subject_and_validate(
             subject_id, current_teacher
         )
+        await apply_date_range(subject, start_date, end_date)
 
         # --- Get students with their attendance data from subject ---
         subject_students = subject.get("students", [])
@@ -594,14 +584,17 @@ async def export_attendance_csv(
 
 @router.get("/export/combined-pdf")
 async def export_combined_attendance_pdf(
-    start_date: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
-    end_date: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
+    start_date: Optional[date] = Query(None, description="Start date (YYYY-MM-DD)"),
+    end_date: Optional[date] = Query(
+        None, description="Last date, included (YYYY-MM-DD)"
+    ),
     current_teacher: dict = Depends(get_current_teacher),
 ):
     """Export combined attendance report for all subjects as a professional PDF document.
 
     Generates aggregated statistics for verified students across all subjects managed by the teacher.
     """
+    _check_date_range(start_date, end_date)
     try:
         teacher_id = current_teacher["id"]
 
@@ -618,6 +611,11 @@ async def export_combined_attendance_pdf(
             raise HTTPException(
                 status_code=404, detail="No subjects found for this teacher"
             )
+
+        missing_days = {
+            subject["_id"]: await apply_date_range(subject, start_date, end_date)
+            for subject in subjects
+        }
 
         # --- Get teacher name ---
         teacher = await db.users.find_one({"_id": ObjectId(teacher_id)})
@@ -824,6 +822,8 @@ async def export_combined_attendance_pdf(
                 )
             )
             elements.append(metadata_table)
+            if days := missing_days[subject["_id"]]:
+                elements.append(Paragraph(_missing_days_note(days), header_style))
             elements.append(Spacer(1, 20))
 
             # --- Attendance Statistics Table ---
