@@ -10,6 +10,7 @@ import { useDeviceBinding } from "./hooks/useDeviceBinding";
 import { LoadingFallback } from "./components/Skeleton";
 
 // Lazy load all page components for better performance
+const Contributors = lazy(() => import("./pages/Contributors"));
 const Dashboard = lazy(() => import("./pages/Dashboard"));
 const MarkAttendance = lazy(() => import("./pages/MarkAttendance"));
 const StudentList = lazy(() => import("./pages/StudentList"));
@@ -91,6 +92,7 @@ export default function App() {
             <Route path="/" element={<RedirectToHome />} />
 
             {/* Public Routes */}
+            <Route path="/contributors" element={<Contributors />} />
             <Route path="/login" element={<Login />} />
             <Route path="/register" element={<Register />} />
             <Route path="/forgot-password" element={<ForgotPassword />} />
