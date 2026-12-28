@@ -1,5 +1,6 @@
 import axios from "axios";
 import { getOrCreateDeviceUUID } from "../utils/deviceBinding"; // Update path if needed
+import { updateOfflineSession } from "../utils/offlineStorage";
 
 const api = axios.create({
   baseURL:  `${(import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "")}/api`,
@@ -90,6 +91,7 @@ api.interceptors.response.use(
       if (currentDeviceId) {
         localStorage.setItem("device_uuid", currentDeviceId);
       }
+      updateOfflineSession();
 
       toast.error(
         "You have been logged out because this account was logged in on another device",
@@ -120,6 +122,7 @@ api.interceptors.response.use(
           if (res.data.refresh_token) {
             localStorage.setItem("refresh_token", res.data.refresh_token);
           }
+          updateOfflineSession();
 
           api.defaults.headers.common.Authorization = "Bearer " + res.data.token;
           return api(originalRequest);
@@ -130,6 +133,7 @@ api.interceptors.response.use(
           if (currentDeviceId) {
             localStorage.setItem("device_uuid", currentDeviceId);
           }
+          await updateOfflineSession();
           window.location.href = "/login";
         }
       }

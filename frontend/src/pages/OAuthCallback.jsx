@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { updateOfflineSession } from "../utils/offlineStorage";
 
 export default function OAuthCallback() {
   const navigate = useNavigate();
@@ -47,6 +48,7 @@ export default function OAuthCallback() {
       localStorage.setItem("token", token);
       if (refreshToken) localStorage.setItem("refresh_token", refreshToken);
       localStorage.setItem("user", JSON.stringify({ email, role, name, userId }));
+      updateOfflineSession();
       // optionally set global auth header for axios/fetch here
       // axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
     } catch (err) {

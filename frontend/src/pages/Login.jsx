@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { Mail, Lock, Eye, EyeOff, Globe } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import EnhancedThemeToggle from "../components/EnhancedThemeToggle";
+import { updateOfflineSession } from "../utils/offlineStorage";
 // Make sure this path matches your actual file structure
 import DeviceBindingOtpModal from "../components/DeviceBindingOtpModal"; 
 
@@ -68,6 +69,7 @@ export default function Login() {
       if (data.device_id) {
         localStorage.setItem("device_uuid", data.device_id);
       }
+      updateOfflineSession();
 
       // Handle role case sensitivity
       const userRole = data.role ? data.role.toLowerCase() : "";

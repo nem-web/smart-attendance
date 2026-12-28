@@ -21,7 +21,7 @@ import {
   WifiOff,
   Radio
 } from "lucide-react";
-import { saveOfflineAttendance, getOfflineAttendanceCount } from "../utils/offlineStorage";
+import { saveOfflineAttendance, getOfflineAttendanceCount, updateOfflineSession } from "../utils/offlineStorage";
 import { toLocalDate } from "../utils/localDate";
 import toast from 'react-hot-toast';
 import { useNavigate } from "react-router-dom";
@@ -75,6 +75,7 @@ export default function MarkAttendance() {
     };
     
     checkCount();
+    updateOfflineSession();
     
     const handleOnline = () => {
       setIsOffline(false);
@@ -486,7 +487,7 @@ export default function MarkAttendance() {
             <input 
               type="date" 
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              onChange={(e) => setSelectedDate(e.target.value || toLocalDate())}
               className="w-full p-2.5 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] outline-none focus:ring-2 focus:ring-[var(--primary)]" 
             />
           </div>
