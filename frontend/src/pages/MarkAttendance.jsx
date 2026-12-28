@@ -22,6 +22,7 @@ import {
   Radio
 } from "lucide-react";
 import { saveOfflineAttendance, getOfflineAttendanceCount } from "../utils/offlineStorage";
+import { toLocalDate } from "../utils/localDate";
 import toast from 'react-hot-toast';
 import { useNavigate } from "react-router-dom";
 import { fetchMySubjects, fetchSubjectStudents } from "../api/teacher";
@@ -45,13 +46,7 @@ export default function MarkAttendance() {
 
   const [attendanceMap, setAttendanceMap] = useState({});
   const [attendanceSubmitted, setAttendanceSubmitted] = useState(false);
-  const [selectedDate, setSelectedDate] = useState(() => {
-    const d = new Date();
-    const year = d.getFullYear();
-    const month = String(d.getMonth() + 1).padStart(2, '0');
-    const day = String(d.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
-  });
+  const [selectedDate, setSelectedDate] = useState(() => toLocalDate());
   
 
 
@@ -373,6 +368,7 @@ export default function MarkAttendance() {
 
     const payload = {
       subject_id: selectedSubject,
+      date: selectedDate,
       present_students: presentStudents.map((s) => s.studentId),
       absent_students: absentStudents.map((s) => s.studentId),
     };
@@ -402,12 +398,7 @@ export default function MarkAttendance() {
     }
 
     try {
-      await api.post("/attendance/confirm", {
-        subject_id: selectedSubject,
-        date: selectedDate,
-        present_students: presentStudents.map((s) => s.studentId),
-        absent_students: absentStudents.map((s) => s.studentId),
-      });
+      await api.post("/attendance/confirm", payload);
 
       setAttendanceSubmitted(true);
       toast.success(t('mark_attendance.alerts.success'));

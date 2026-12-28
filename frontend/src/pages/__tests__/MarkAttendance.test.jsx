@@ -65,6 +65,7 @@ vi.mock('../../socket', () => ({
 
 import api from '../../api/axiosClient';
 import toast from 'react-hot-toast';
+import { saveOfflineAttendance } from '../../utils/offlineStorage';
 
 describe('MarkAttendance Component', () => {
     beforeEach(() => {
@@ -120,6 +121,25 @@ describe('MarkAttendance Component', () => {
             '/api/attendance/confirm',
             expect.anything()
         );
+    });
+
+    it('saves offline attendance with the selected date', async () => {
+        Object.defineProperty(navigator, 'onLine', { configurable: true, value: false });
+        renderComponent();
+
+        fireEvent.change(await screen.findByDisplayValue(/^\d{4}-\d{2}-\d{2}$/), {
+            target: { value: '2026-01-05' },
+        });
+        fireEvent.click(
+            screen.getByRole('button', { name: /mark_attendance\.confirm_button/i })
+        );
+
+        await waitFor(() => {
+            expect(saveOfflineAttendance).toHaveBeenCalledWith(
+                expect.objectContaining({ date: '2026-01-05' })
+            );
+        });
+        expect(api.post).not.toHaveBeenCalled();
     });
 
     it('shows a success notification after successful submission', async () => {
