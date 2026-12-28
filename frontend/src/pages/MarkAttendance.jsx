@@ -402,7 +402,7 @@ export default function MarkAttendance() {
     }
 
     try {
-      await api.post("/api/attendance/confirm", {
+      await api.post("/attendance/confirm", {
         subject_id: selectedSubject,
         date: selectedDate,
         present_students: presentStudents.map((s) => s.studentId),
