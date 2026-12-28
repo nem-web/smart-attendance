@@ -1,6 +1,5 @@
 import React, { useRef, useState, useEffect } from "react";
 import Webcam from "react-webcam";
-import axios from "axios";
 import { useTranslation } from "react-i18next";
 import { 
   Settings, 
@@ -21,7 +20,7 @@ import {
   WifiOff,
   Radio
 } from "lucide-react";
-import { saveOfflineAttendance, getOfflineAttendanceCount } from "../utils/offlineStorage";
+import { saveOfflineAttendance, getOfflineAttendanceCount, updateOfflineSession } from "../utils/offlineStorage";
 import { toLocalDate } from "../utils/localDate";
 import toast from 'react-hot-toast';
 import { useNavigate } from "react-router-dom";
@@ -30,6 +29,7 @@ import FaceOverlay from "../components/FaceOverlay";
 import api from "../api/axiosClient";
 import StartAttendanceModal from "../components/attendance/StartAttendanceModal";
 import socket from "../socket";
+import { useMlReadiness } from "../hooks/useMlReadiness";
 
 export default function MarkAttendance() {
   const { t } = useTranslation();
@@ -37,7 +37,7 @@ export default function MarkAttendance() {
   const webcamRef = useRef(null);
   
   const [activeTab, setActiveTab] = useState("Present");
-  const [mlStatus, setMlStatus] = useState("checking");
+  const [isMlProcessing, setIsMlProcessing] = useState(false);
 
   const [subjects, setSubjects] = useState([]);
   const [selectedSubject, setSelectedSubject] = useState(null);
@@ -75,6 +75,7 @@ export default function MarkAttendance() {
     };
     
     checkCount();
+    updateOfflineSession();
     
     const handleOnline = () => {
       setIsOffline(false);
@@ -138,33 +139,13 @@ export default function MarkAttendance() {
     return () => navigator.geolocation.clearWatch(watchId);
   }, []);
 
-  useEffect(() => {
-    const checkMlService = async () => {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => {
-        setMlStatus("waking-up");
-      }, 10000); 
-
-      try {
-        const response = await axios.get(import.meta.env.VITE_ML_SERVICE_URL, {
-          signal: controller.signal
-        });
-
-        clearTimeout(timeoutId);
-
-        if (response.status === 200) {
-          setMlStatus("ready");
-        }
-      } catch {
-        clearTimeout(timeoutId);
-        setMlStatus("waking-up");
-      }
-    };
-
-    checkMlService();
-    const interval = setInterval(checkMlService, 30000);
-    return () => clearInterval(interval);
-  }, []);
+  const {
+    status: mlReadinessStatus,
+    isReady: isMlReady,
+    attempt: mlAttempt,
+    maxRetries: mlMaxRetries,
+    retry: retryMlReadiness,
+  } = useMlReadiness({ enabled: !isOffline });
 
   const getStatusBadge = () => {
     if (isOffline) {
@@ -176,7 +157,16 @@ export default function MarkAttendance() {
       );
     }
 
-    switch (mlStatus) {
+    if (isMlReady && isMlProcessing) {
+      return (
+        <span className="px-2.5 py-0.5 bg-[var(--bg-secondary)] text-[var(--text-body)] text-xs font-bold uppercase rounded-full flex items-center gap-1.5">
+          <Loader2 size={10} className="animate-spin" />
+          {t('mark_attendance.status.processing')}
+        </span>
+      );
+    }
+
+    switch (mlReadinessStatus) {
       case "ready":
         return (
           <span className="px-2.5 py-0.5 bg-[var(--success)]/10 text-[var(--success)] text-xs font-bold uppercase rounded-full flex items-center gap-1.5">
@@ -184,19 +174,44 @@ export default function MarkAttendance() {
             {t('mark_attendance.status.live')}
           </span>
         );
-      case "waking-up":
+      case "warming-up":
         return (
           <span className="px-2.5 py-0.5 bg-[var(--warning)]/10 text-[var(--warning)] text-xs font-bold uppercase rounded-full flex items-center gap-1.5">
-            <AlertTriangle size={10} />
+            <Loader2 size={10} className="animate-spin" />
             {t('mark_attendance.status.waking_up')}
           </span>
         );
-      case "processing":
+      case "retrying":
         return (
-           <span className="px-2.5 py-0.5 bg-[var(--bg-secondary)] text-[var(--text-body)] text-xs font-bold uppercase rounded-full flex items-center gap-1.5">
-             <Loader2 size={10} className="animate-spin" />
-             {t('mark_attendance.status.processing') || "Processing"}
-           </span>
+          <div className="flex items-center gap-2">
+            <span className="px-2.5 py-0.5 bg-[var(--warning)]/10 text-[var(--warning)] text-xs font-bold uppercase rounded-full flex items-center gap-1.5">
+              <AlertTriangle size={10} />
+              {t('mark_attendance.status.retrying', { attempt: mlAttempt, max: mlMaxRetries })}
+            </span>
+            <button
+              type="button"
+              onClick={retryMlReadiness}
+              className="text-xs font-semibold text-[var(--primary)] hover:underline cursor-pointer"
+            >
+              {t('mark_attendance.status.retry')}
+            </button>
+          </div>
+        );
+      case "unavailable":
+        return (
+          <div className="flex items-center gap-2">
+            <span className="px-2.5 py-0.5 bg-[var(--danger)]/10 text-[var(--danger)] text-xs font-bold uppercase rounded-full flex items-center gap-1.5">
+              <AlertCircle size={10} />
+              {t('mark_attendance.status.unavailable')}
+            </span>
+            <button
+              type="button"
+              onClick={retryMlReadiness}
+              className="text-xs font-semibold text-[var(--primary)] hover:underline cursor-pointer"
+            >
+              {t('mark_attendance.status.retry')}
+            </button>
+          </div>
         );
       case "checking":
       default:
@@ -249,19 +264,17 @@ export default function MarkAttendance() {
     }
 
     const onConnect = () => {
-      
-      setMlStatus("ready");
+      setIsMlProcessing(false);
     };
 
     const onDisconnect = () => {
       frameInFlightRef.current = false;
-      setMlStatus("checking");
-     
+      setIsMlProcessing(false);
     };
 
     const onProcessingStarted = () => {
       frameInFlightRef.current = true;
-      setMlStatus("processing");
+      setIsMlProcessing(true);
       setDetections([]);
     };
 
@@ -283,19 +296,20 @@ export default function MarkAttendance() {
       }
     };
 
-    const onComplete = (data) => {
+    const onComplete = () => {
       frameInFlightRef.current = false;
-      setMlStatus(data.status === "failed" ? "checking" : "ready");
+      setIsMlProcessing(false);
     };
 
     const onMlError = (data) => {
       frameInFlightRef.current = false;
-      setMlStatus("checking");
+      setIsMlProcessing(false);
       console.error("Socket ML error:", data.message);
     };
 
     const onFrameSkipped = () => {
       frameInFlightRef.current = false;
+      setIsMlProcessing(false);
     };
 
     socket.on("connect", onConnect);
@@ -489,7 +503,7 @@ export default function MarkAttendance() {
             <input 
               type="date" 
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value)}
+              onChange={(e) => setSelectedDate(e.target.value || toLocalDate())}
               className="w-full p-2.5 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] outline-none focus:ring-2 focus:ring-[var(--primary)]" 
             />
           </div>

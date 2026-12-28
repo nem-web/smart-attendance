@@ -1,4 +1,4 @@
-import hmac
+import asyncio
 import os
 import time
 from contextlib import asynccontextmanager
@@ -14,9 +14,10 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 import structlog
 
 from app.core.config import settings
+from app.core.readiness import readiness_state
 from app.api.routes.face_recognition import router as ml_router
 from app.core.security import verify_api_key
-from app.ml.face_detector import _check_model_exists
+from app.ml.face_detector import warmup_detector
 
 # New Imports
 from prometheus_fastapi_instrumentator import Instrumentator
@@ -46,14 +47,59 @@ if SENTRY_DSN := os.getenv("SENTRY_DSN"):
 service_start_time = time.time()
 
 
+def _get_warmup_timeout_seconds() -> float:
+    raw = os.getenv("ML_WARMUP_TIMEOUT_SECONDS", "30")
+    try:
+        value = float(raw)
+        return value if value > 0 else 30.0
+    except ValueError:
+        return 30.0
+
+
+async def _run_model_warmup() -> None:
+    """Run bounded model initialization and synthetic warm-up.
+
+    Readiness remains false until warm-up succeeds. Failures are logged
+    internally with error type only and never exposed publicly.
+    """
+    timeout_seconds = _get_warmup_timeout_seconds()
+    readiness_state.mark_warming_up()
+    logger.info("ml_warmup_started", timeout_seconds=timeout_seconds)
+    try:
+        timings = await asyncio.wait_for(
+            asyncio.to_thread(warmup_detector),
+            timeout=timeout_seconds,
+        )
+        readiness_state.mark_ready(
+            load_ms=timings.get("load_ms", 0.0),
+            warmup_ms=timings.get("warmup_ms", 0.0),
+            total_ms=timings.get("total_ms", 0.0),
+        )
+        logger.info("ml_warmup_succeeded", **timings)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        error_type = type(exc).__name__
+        readiness_state.mark_failed(error_type=error_type)
+        logger.error("ml_warmup_failed", error_type=error_type)
+
+
 def create_app() -> FastAPI:
     """Create and configure the ML Service FastAPI application"""
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        # Fail fast at boot if the face detector model is missing.
-        _check_model_exists()
-        yield
+        readiness_state.reset()
+        warmup_task = asyncio.create_task(_run_model_warmup())
+        try:
+            yield
+        finally:
+            if not warmup_task.done():
+                warmup_task.cancel()
+                try:
+                    await warmup_task
+                except asyncio.CancelledError:
+                    pass
 
     app = FastAPI(
         title=settings.SERVICE_NAME,
@@ -64,9 +110,8 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def enforce_api_key(request: Request, call_next):
-        if request.method == "GET" and request.scope["path"] == "/health":
+        if request.url.path == "/health/ready" and request.method in ("GET", "HEAD"):
             return await call_next(request)
-
         api_key = request.headers.get("X-API-Key")
         if not api_key:
             return JSONResponse(

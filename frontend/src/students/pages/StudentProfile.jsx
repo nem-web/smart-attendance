@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchMyStudentProfile } from "../../api/auth.js";
 import { logout } from "../../api/auth.js";
+import { updateOfflineSession } from "../../utils/offlineStorage";
 import LogoutConfirmDialog from "../../components/LogoutConfirmDialog.jsx";
 import {
   fetchAvailableSubjects,
@@ -616,6 +617,7 @@ export default function StudentProfile() {
       // 2. Always clear local storage and redirect
       localStorage.removeItem("user");
       localStorage.removeItem("token");
+      updateOfflineSession();
       navigate("/");
     }
   }}
