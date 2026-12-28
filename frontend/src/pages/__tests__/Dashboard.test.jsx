@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import Dashboard from '../Dashboard';
-import { fetchDashboardStats } from '../../api/analytics';
+import { fetchAttendanceTrend, fetchDashboardStats } from '../../api/analytics';
 import { MemoryRouter } from 'react-router-dom';
 
 // Mock dependencies
@@ -60,6 +60,18 @@ describe('Dashboard Component', () => {
             expect(percentageElements.length).toBeGreaterThan(0);
     });
 
+    });
+
+    it('leaves the current week to the server', async () => {
+        mockFetchDashboardStats.mockResolvedValue({});
+        render(
+            <MemoryRouter>
+                <Dashboard />
+            </MemoryRouter>
+        );
+
+        // The browser's date can differ from the date at the school
+        await waitFor(() => expect(fetchAttendanceTrend).toHaveBeenCalledWith());
     });
 
     it.each([

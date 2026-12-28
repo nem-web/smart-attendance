@@ -349,17 +349,28 @@ async def get_subject_analytics(
 @router.get("/attendance-trend")
 async def get_attendance_trend(
     classId: Optional[str] = Query(None, description="Class/Subject ID (Optional)"),
-    dateFrom: str = Query(..., description="Start date (YYYY-MM-DD)"),
-    dateTo: str = Query(..., description="End date (YYYY-MM-DD)"),
+    dateFrom: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
+    dateTo: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     current_user: dict = Depends(get_current_user),
 ):
     """
     Get attendance trend within a date range.
+    Without dates, this is the current week (Monday to Sunday) at the school.
     If classId provided, returns trend for that class.
     If no classId, returns aggregated trend across all teacher's classes.
     """
     # 1. Auth & Get Subjects
     teacher_oid = _get_teacher_oid(current_user)
+
+    if dateFrom is None and dateTo is None:
+        today = school_today()
+        monday = today - timedelta(days=today.weekday())
+        dateFrom = monday.isoformat()
+        dateTo = (monday + timedelta(days=6)).isoformat()
+    elif dateFrom is None or dateTo is None:
+        raise HTTPException(
+            status_code=400, detail="Give both dateFrom and dateTo, or neither"
+        )
 
     # Validate dates
     try:

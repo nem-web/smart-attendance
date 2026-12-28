@@ -21,6 +21,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.db.mongo import db
 from app.db.nonce_store import consume_nonce
+from app.utils.school_time import school_today
 from app.utils.qr_token import (
     create_qr_token,
     decode_qr_token,
@@ -169,7 +170,7 @@ async def validate_qr_and_mark(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid course_id in QR token",
         )
-    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    today_str = school_today().isoformat()
     existing = await qr_attendance_col.find_one(
         {
             "student_id": student_id,
