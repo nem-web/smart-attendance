@@ -10,6 +10,7 @@ import {
   createPublicApiRouteMatcher,
   purgeLegacyApiCaches,
 } from './swCachePolicy'
+import { toLocalDate } from './utils/localDate'
 
 cleanupOutdatedCaches()
 
@@ -78,6 +79,8 @@ async function syncAttendance() {
         },
         body: JSON.stringify({
           subject_id: item.subject_id,
+          // Items saved by older versions have no date, so use the day they were saved
+          date: item.date ?? toLocalDate(new Date(item.timestamp)),
           present_students: item.present_students,
           absent_students: item.absent_students
         })
