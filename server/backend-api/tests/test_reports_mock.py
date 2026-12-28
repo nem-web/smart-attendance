@@ -74,8 +74,8 @@ async def test_export_csv_logic():
         try:
             response = await export_attendance_csv(
                 subject_id=str(subject_id),
-                start_date="2023-01-01",
-                end_date="2023-01-31",
+                start_date=None,
+                end_date=None,
                 current_teacher=current_teacher,
             )
 
@@ -131,6 +131,9 @@ async def test_export_csv_not_found():
     with patch("app.api.routes.reports.db", mock_db):
         with pytest.raises(HTTPException) as excinfo:
             await export_attendance_csv(
-                subject_id=str(subject_id), current_teacher=current_teacher
+                subject_id=str(subject_id),
+                start_date=None,
+                end_date=None,
+                current_teacher=current_teacher,
             )
         assert excinfo.value.status_code == 404

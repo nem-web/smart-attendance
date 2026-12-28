@@ -1,5 +1,6 @@
 import structlog
 from app.db.mongo import db
+from app.services.attendance_daily import save_marked_students
 from datetime import datetime, timezone
 from bson import ObjectId
 from fastapi import HTTPException, status
@@ -134,6 +135,15 @@ async def log_grouped_attendance(
         {"subjectId": subject_oid, "date": date_str},
         update_doc,
         upsert=True,
+    )
+
+    # A suspected proxy scan is counted as absent
+    proxies = {s["studentId"] for s in students if s.get("isProxy")}
+    await save_marked_students(
+        subject_oid,
+        date_str,
+        present=[s["studentId"] for s in students if s["studentId"] not in proxies],
+        absent=proxies,
     )
 
     # Return the updated document count if possible, or we might need to fetch it

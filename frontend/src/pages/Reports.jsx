@@ -11,19 +11,18 @@ import {
   ArrowDown,
 } from "lucide-react";
 
-import { fetchMySubjects, fetchSubjectStudents } from "../api/teacher";
+import { fetchMySubjects, fetchReportPreview, reportDates } from "../api/teacher";
 import DateRange from '../components/DateRange.jsx';
 import 'react-datepicker/dist/react-datepicker.css';
 import { useTranslation } from "react-i18next";
 import { toast } from "react-hot-toast";
-//import { fetchStudentById } from "../api/teacher";
 
 export default function Reports() {
   const { t } = useTranslation();
 
   const [subjects, setSubjects] = useState([]);
   const [selectedSubject, setSelectedSubject] = useState(null);
-  const [students, setStudents] = useState([]);
+  const [preview, setPreview] = useState(null); // { key, students, days_without_details }
 
   const [startDate, setStartDate] = useState(null);
   const [endDate, setEndDate] = useState(null);
@@ -32,7 +31,7 @@ export default function Reports() {
   const [loadingFormat, setLoadingFormat] = useState(null);
 
   //Pagination
-  const [currentPage, setCurrentPage] = useState(1);
+  const [page, setPage] = useState({ key: null, number: 1 });
   const [rowsPerPage] = useState(25);
 
   // Fetch Subjects on Mount
@@ -40,17 +39,30 @@ export default function Reports() {
     fetchMySubjects().then(setSubjects);
   }, []);
 
+  // Compare days, not times: a one-day range is valid
+  const dates = reportDates(startDate, endDate);
+  const invalidRange = dates.start_date > dates.end_date;
+  const canLoad = Boolean(selectedSubject) && !invalidRange;
+
+  // Only a preview for the filters on the screen is shown, never an older one
+  const previewKey = JSON.stringify([selectedSubject, dates]);
+  const current = canLoad && preview?.key === previewKey ? preview : null;
+  const students = current?.students ?? [];
+
   useEffect(() => {
-    if (!selectedSubject) return;
-    //fetchSubjectStudents(selectedSubject).then(setStudents);
-    fetchSubjectStudents(selectedSubject).then(data => {
+    if (!canLoad) return;
+    let cancelled = false;
+    const show = (data) => {
+      if (!cancelled) setPreview({ key: previewKey, ...data });
+    };
+    fetchReportPreview(selectedSubject, startDate, endDate)
+      .then(show)
+      .catch(() => show({ failed: true }));
+    return () => {
+      cancelled = true;
+    };
+  }, [canLoad, previewKey, selectedSubject, startDate, endDate]);
 
-    setStudents(data);
-  });
- }, [selectedSubject, startDate, endDate]);
-
-  const verifiedStudents = students.filter((s) => s.verified === true);
-  
 const getStatusColor = (color) => {
   switch (color) {
     case "green":
@@ -63,9 +75,8 @@ const getStatusColor = (color) => {
       return "bg-[var(--bg-secondary)] text-[var(--text-body)] border border-[var(--border-color)]";
   }
 };
-  const enhancedStudents = verifiedStudents.map(s => {
-    const present = s.attendance?.present || 0;
-    const absent = s.attendance?.absent || 0;
+  const enhancedStudents = students.map(s => {
+    const { present, absent } = s;
     const total = present + absent;
     const percentage = total === 0 ? 0 : Math.round((present / total) * 100);
 
@@ -85,8 +96,7 @@ const getStatusColor = (color) => {
 
     return {
       ...s,
-      present,
-      absent,
+      attended: present,
       total,
       percentage,
       statusKey,
@@ -114,10 +124,8 @@ const getStatusColor = (color) => {
     });
   }, [sortConfig, filteredStudents]);
 
-  // Reset page when subject changes or rowsPerPage changes
-useEffect(() => {
-  setCurrentPage(1);
-}, [selectedSubject, rowsPerPage]);
+// The page belongs to the filters, so a new subject or date range starts at page 1
+const currentPage = page.key === previewKey ? page.number : 1;
 
 const totalStudents = sortedStudents.length;
 const totalPages = Math.max(1, Math.ceil(totalStudents / rowsPerPage));
@@ -132,7 +140,7 @@ const showingTo = Math.min(endIndex, totalStudents);
 
 const goToPage = (page) => {
   const safePage = Math.min(Math.max(page, 1), totalPages || 1);
-  setCurrentPage(safePage);
+  setPage({ key: previewKey, number: safePage });
 };
 
   // Get Sort Icon Helper
@@ -151,6 +159,10 @@ const goToPage = (page) => {
      toast.error(t('reports.select_subject_first'));
       return;
     }
+    if (invalidRange) {
+      toast.error(t('reports.filters.invalid_range'));
+      return;
+    }
 
     setLoadingFormat(format);
 
@@ -159,8 +171,7 @@ const goToPage = (page) => {
 
       const params = new URLSearchParams({
         subject_id: selectedSubject,
-        ...(startDate && { start_date: startDate.toISOString().split('T')[0] }),
-        ...(endDate && { end_date: endDate.toISOString().split('T')[0] }),
+        ...dates,
       });
 
       const res = await fetch(
@@ -196,6 +207,12 @@ toast.error(t('reports.export_failed'));
       setLoadingFormat(null);
     }
   };
+
+  let emptyMessage = t('reports.table.no_students');
+  if (!selectedSubject) emptyMessage = t('reports.table.select_subject_prompt');
+  else if (invalidRange) emptyMessage = t('reports.filters.invalid_range');
+  else if (!current) emptyMessage = t('reports.table.loading');
+  else if (current.failed) emptyMessage = t('reports.table.load_failed');
 
   const handleExportPDF = () => handleExport("pdf");
   const handleExportCSV = () => handleExport("csv");
@@ -257,12 +274,13 @@ toast.error(t('reports.export_failed'));
 
           <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-end">
 
-          <DateRange
-  onChange={({ start, end }) => {
-    setStartDate(start);
-    setEndDate(end);
-  }}
-/>
+            <DateRange
+              startDate={startDate}
+              endDate={endDate}
+              setStartDate={setStartDate}
+              setEndDate={setEndDate}
+              error={invalidRange ? t('reports.filters.invalid_range') : null}
+            />
 
             {/* Classes Selector */}
             <div className="md:col-span-4 space-y-2">
@@ -325,6 +343,12 @@ toast.error(t('reports.export_failed'));
             </div>
             <button className="text-sm font-medium text-[var(--primary)] hover:underline cursor-pointer">{t('reports.preview.view_full')}</button>
           </div>
+
+          {current?.days_without_details > 0 && (
+            <p role="status" className="px-6 py-3 text-sm bg-[var(--warning)]/10 text-[var(--warning)]">
+              {t('reports.preview.missing_days', { days: current.days_without_details })}
+            </p>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[800px]">
@@ -390,7 +414,7 @@ toast.error(t('reports.export_failed'));
                 ) : (
                   <tr>
                     <td colSpan="5" className="px-6 py-8 text-center text-[var(--text-body)] opacity-70">
-                      {selectedSubject ? t('reports.table.no_students') : t('reports.table.select_subject_prompt')}
+                      {emptyMessage}
                     </td>
                   </tr>
                 )}

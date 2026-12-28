@@ -7,7 +7,10 @@ from bson import ObjectId
 @pytest.mark.asyncio
 async def test_log_grouped_attendance():
     """Test log_grouped_attendance function."""
-    with patch("app.services.attendance.db") as mock_db:
+    with (
+        patch("app.services.attendance.db") as mock_db,
+        patch("app.services.attendance.save_marked_students") as mock_marked,
+    ):
         mock_logs = (
             MagicMock()
         )  # Use MagicMock for collection access, methods are Async
@@ -17,7 +20,8 @@ async def test_log_grouped_attendance():
 
         subject_id = str(ObjectId())
         date_str = "2024-01-01"
-        students = [{"studentId": str(ObjectId())}]
+        present, proxy = ObjectId(), ObjectId()
+        students = [{"studentId": present}, {"studentId": proxy, "isProxy": True}]
         teacher_id = str(ObjectId())
 
         result = await log_grouped_attendance(
@@ -26,6 +30,9 @@ async def test_log_grouped_attendance():
 
         mock_logs.update_one.assert_called_once()
         assert result == {"_id": "log1"}
+        mock_marked.assert_awaited_once_with(
+            ObjectId(subject_id), date_str, present=[present], absent={proxy}
+        )
 
 
 @pytest.mark.asyncio

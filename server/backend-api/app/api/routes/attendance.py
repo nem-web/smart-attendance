@@ -25,7 +25,10 @@ from app.core.config import (
 )
 from app.api.deps import get_current_teacher
 from app.db.mongo import db
-from app.services.attendance_daily import save_daily_summary
+from app.services.attendance_daily import (
+    save_daily_summary,
+    save_marked_students,
+)
 from app.services.attendance import log_grouped_attendance
 from app.services.ml_client import ml_client
 from app.schemas.attendance import AttendanceConfirm
@@ -1151,6 +1154,8 @@ async def confirm_attendance(
             teacher_id=teacher_id,
             students=log_students,
         )
+
+    await save_marked_students(subject_oid, today, absent=absent_oids)
 
     # Calculate daily totals from the logs if available, otherwise just use curr batch
     # To be accurate for multiple batches (offline syncs)

@@ -44,8 +44,10 @@ def db():
 
 @pytest.fixture
 def writes(db):
-    """The two collections that keep a history of confirmed attendance."""
-    return MagicMock(log=AsyncMock(return_value=None), summary=AsyncMock())
+    """The writers that keep a history of confirmed attendance."""
+    return MagicMock(
+        log=AsyncMock(return_value=None), summary=AsyncMock(), marked=AsyncMock()
+    )
 
 
 @pytest.fixture
@@ -70,6 +72,7 @@ def confirm(db, writes):
         patch.object(attendance, "db", db),
         patch.object(attendance, "log_grouped_attendance", writes.log),
         patch.object(attendance, "save_daily_summary", writes.summary),
+        patch.object(attendance, "save_marked_students", writes.marked),
         TestClient(app) as client,
     ):
         yield _confirm
@@ -124,3 +127,4 @@ def test_teacher_of_the_subject_is_recorded(confirm, db, writes):
     assert log["teacher_id"] == TEACHER
     assert [s["markedBy"] for s in log["students"]] == [TEACHER]
     assert writes.summary.await_args.kwargs["teacher_id"] == TEACHER
+    writes.marked.assert_awaited_once_with(SUBJECT, DATE, absent=[ENROLLED_TOO])

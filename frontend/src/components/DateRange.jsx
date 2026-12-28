@@ -2,7 +2,7 @@ import React from "react";
 import DatePicker from "react-datepicker";
 import "react-datepicker/dist/react-datepicker.css";
 
-const DateRange = ({ startDate, endDate, setStartDate, setEndDate }) => {
+const DateRange = ({ startDate, endDate, setStartDate, setEndDate, error }) => {
     return (
         <div className="md:col-span-4 space-y-2">
             <label className="text-xs font-semibold text-[var(--text-body)]/80 uppercase tracking-wide">Date range</label>
@@ -31,6 +31,9 @@ const DateRange = ({ startDate, endDate, setStartDate, setEndDate }) => {
                     />
                 </div>
             </div>
+            {error && (
+                <p role="alert" className="text-xs text-[var(--danger)]">{error}</p>
+            )}
         </div>
     );
 };
