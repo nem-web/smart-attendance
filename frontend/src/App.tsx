@@ -116,11 +116,19 @@ export default function App() {
               {/* Parent Routes */}
               <Route element={<ProtectedRoute allowedRoles={["parent"]} />}>
                 <Route path="/parent" element={<ParentDashboardLayout />}>
-                  <Route index element={<Navigate to="dashboard" replace />} />
-                  <Route path="dashboard" element={<ParentOverview />} />
-                  <Route path="academics" element={<div>Academics View (Coming Soon)</div>} />
-                  <Route path="reports" element={<div>Reports View (Coming Soon)</div>} />
-                  <Route path="messages" element={<div>Messages View (Coming Soon)</div>} />
+                  <Route element={
+                    <ErrorBoundary resetKey={location.pathname}>
+                      <Suspense fallback={<LoadingFallback />}>
+                        <ProtectedRoute allowedRoles={["parent"]} />
+                      </Suspense>
+                    </ErrorBoundary>
+                  }>
+                    <Route index element={<Navigate to="dashboard" replace />} />
+                    <Route path="dashboard" element={<ParentOverview />} />
+                    <Route path="academics" element={<div>Academics View (Coming Soon)</div>} />
+                    <Route path="reports" element={<div>Reports View (Coming Soon)</div>} />
+                    <Route path="messages" element={<div>Messages View (Coming Soon)</div>} />
+                  </Route>
                 </Route>
               </Route>
 

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 // import RotatingQR from "./RotatingQR";
 import LiveAttendanceModal from "./LiveAttendanceModal";
 import ErrorBoundary from "../common/ErrorBoundary";
@@ -21,7 +21,10 @@ export default function StartAttendanceModal({ sessionId, subjectId, onClose }) 
   const [locationError, setLocationError] = useState(null);
   
   // Use the provided sessionId or generate a fallback (using useState to ensure purity)
-  const [actualSessionId] = useState(() => sessionId || "session-" + Date.now());
+  const [fallbackSessionId] = useState(() => "session-" + Date.now());
+  const actualSessionId = sessionId || fallbackSessionId;
+
+  const sessionKey = JSON.stringify([actualSessionId, subjectId]);
 
   const handleStartSession = () => {
     if (!navigator.geolocation) {
@@ -85,16 +88,15 @@ export default function StartAttendanceModal({ sessionId, subjectId, onClose }) 
       }
   };
 
-  if (showQR) {
+  if (showQR && subjectId) {
     return (
-      <ErrorBoundary onClose={onClose}>
-        <LiveAttendanceModal
-          sessionId={actualSessionId}
-          subjectId={subjectId}
-          onClose={onClose}
-          initialLocation={teacherLocation}
-        />
-      </ErrorBoundary>
+      <AttendanceSession
+        key={sessionKey}
+        sessionId={actualSessionId}
+        subjectId={subjectId}
+        onClose={onClose}
+        initialLocation={teacherLocation}
+      />
     );
   }
 
@@ -128,9 +130,10 @@ export default function StartAttendanceModal({ sessionId, subjectId, onClose }) 
               </div>
           )}
 
+          {!subjectId && <p role="alert">Select a subject on the attendance page to start.</p>}
           <button
             onClick={handleStartSession}
-            disabled={loadingLocation}
+            disabled={loadingLocation || !subjectId}
             className="w-full py-3 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-xl hover:bg-[var(--primary-hover)] transition font-medium shadow-md cursor-pointer flex justify-center items-center gap-2"
           >
             {loadingLocation ? (
@@ -168,3 +171,132 @@ StartAttendanceModal.propTypes = {
   subjectId: PropTypes.string,
   onClose: PropTypes.func.isRequired,
 };
+
+// Keep one native dialog above both boundaries. Hiding the view during
+// confirmation preserves its owner, the live subscription and the active tab.
+function AttendanceSession({ onClose, ...session }) {
+  const dialog = useRef(null);
+  const previousFocus = useRef(null);
+  const keep = useRef(null);
+  const atRiskRef = useRef(false);
+  const [confirming, setConfirming] = useState(false);
+  const [lostSession, setLostSession] = useState(false);
+
+  const requestClose = useCallback(() => {
+    if (!atRiskRef.current) {
+      onClose();
+      return;
+    }
+    if (!confirming) previousFocus.current = document.activeElement;
+    setConfirming(true);
+  }, [confirming, onClose]);
+
+  const cancel = (event) => {
+    event.preventDefault();
+    if (confirming) setConfirming(false);
+    else requestClose();
+  };
+
+  // The modal makes page controls inert. Also guard browser-initiated exits
+  // while the session is open, including when the owner itself has failed.
+  useEffect(() => {
+    const beforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    const onNavigate = (event) => {
+      if (atRiskRef.current && event.navigationType === "traverse" &&
+          event.destination.sameDocument && event.cancelable) {
+        event.preventDefault();
+        requestClose();
+      }
+    };
+    window.addEventListener("beforeunload", beforeUnload);
+    window.navigation?.addEventListener("navigate", onNavigate);
+    return () => {
+      window.removeEventListener("beforeunload", beforeUnload);
+      window.navigation?.removeEventListener("navigate", onNavigate);
+    };
+  }, [requestClose]);
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element.showModal();
+    return () => element.close();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (confirming) {
+      keep.current.focus();
+    } else if (previousFocus.current) {
+      const target = previousFocus.current;
+      previousFocus.current = null;
+      if (target.isConnected && dialog.current.contains(target)) target.focus();
+      else dialog.current.querySelector("button")?.focus();
+    }
+  }, [confirming]);
+
+  return (
+    <dialog
+      ref={dialog}
+      aria-modal="true"
+      aria-labelledby={confirming ? "discard-title" : "attendance-error-title attendance-live-title"}
+      aria-describedby={confirming ? "discard-description" : "attendance-error-description"}
+      className="m-0 h-dvh max-h-none w-full max-w-none bg-transparent p-0 backdrop:bg-[var(--overlay)]"
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.stopPropagation();
+        if (event.repeat) event.preventDefault();
+        else cancel(event);
+      }}
+      onCancel={cancel}
+      onClose={(event) => {
+        // Native cancel can be non-cancelable. Only a parent unmount should
+        // close this dialog. Restore it if the browser closed it first.
+        const element = event.currentTarget;
+        if (element.isConnected && !element.open) {
+          element.showModal();
+          keep.current?.focus();
+        }
+      }}
+    >
+      <div hidden={confirming} className="h-full">
+        <ErrorBoundary onClose={requestClose} onRetry={() => {
+          atRiskRef.current = true;
+          setLostSession(true);
+        }}>
+          <LiveAttendanceModal
+            {...session}
+            lostSession={lostSession}
+            atRiskRef={atRiskRef}
+            onClose={requestClose}
+            onSaved={onClose}
+          />
+        </ErrorBoundary>
+      </div>
+      {confirming && (
+        <div className="flex min-h-full items-center justify-center p-4">
+          <div className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-6 shadow-lg">
+            <h2 id="discard-title" className="text-xl font-bold text-[var(--text-main)]">Discard local check-ins?</h2>
+            <p id="discard-description" className="text-[var(--text-body)]">
+              Some attendance records may be missing. Closing this session will discard the check-ins currently held on this device. Review or record them manually before closing.
+            </p>
+            <p className="text-sm text-[var(--text-body)]">Closing sends no save or end-session request. The server session may remain open.</p>
+            <div className="flex flex-col gap-3">
+              <button ref={keep} type="button" onClick={() => setConfirming(false)}
+                className="rounded-xl bg-[var(--primary)] px-4 py-2 font-semibold text-[var(--text-on-primary)]">
+                Keep reviewing
+              </button>
+              <button type="button" onClick={onClose}
+                className="rounded-xl border border-[var(--danger)] px-4 py-2 font-semibold text-[var(--danger)]">
+                Discard local scans and close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </dialog>
+  );
+}
+
+AttendanceSession.propTypes = { onClose: PropTypes.func.isRequired };

@@ -1,23 +1,17 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import AppErrorBoundary from "../ErrorBoundary";
 
 type Props = {
   children: ReactNode;
   resetKey?: string;
+  onRetry?: () => void;
   onClose?: () => void;
 };
 
 function Fallback({ onClose, retry }: Pick<Props, "onClose"> & { retry: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const title = useId();
-  const description = useId();
-
-  useEffect(() => {
-    const element = dialog.current;
-    if (!element) return;
-    element.showModal();
-    return () => element.close();
-  }, []);
+  const id = useId();
+  const title = onClose ? "attendance-error-title" : id;
+  const description = onClose ? "attendance-error-description" : undefined;
 
   const card = (
     <div className="w-full max-w-md space-y-4 rounded-2xl border border-[var(--border-color)] bg-[var(--bg-card)] p-6 text-center shadow-lg">
@@ -33,6 +27,7 @@ function Fallback({ onClose, retry }: Pick<Props, "onClose"> & { retry: () => vo
         <button
           type="button"
           className="rounded-xl bg-[var(--primary)] px-4 py-2 font-semibold text-[var(--text-on-primary)]"
+          autoFocus={Boolean(onClose)}
           onClick={retry}
         >
           Try again
@@ -53,27 +48,24 @@ function Fallback({ onClose, retry }: Pick<Props, "onClose"> & { retry: () => vo
   }
 
   return (
-    <dialog
-      ref={dialog}
-      aria-modal="true"
-      aria-labelledby={title}
-      aria-describedby={description}
-      className="m-auto w-full max-w-lg bg-transparent p-4 backdrop:bg-[var(--overlay)]"
-      onCancel={onClose}
-    >
+    <div className="flex min-h-full items-center justify-center p-4">
       {card}
-    </dialog>
+    </div>
   );
 }
 
 // Reuse the root boundary's sanitized reporting, but retry only this subtree.
-export default function ErrorBoundary({ children, resetKey, onClose }: Props) {
+export default function ErrorBoundary({ children, resetKey, onClose, onRetry }: Props) {
   const [attempt, setAttempt] = useState(0);
+  const retry = () => {
+    onRetry?.();
+    setAttempt((value) => value + 1);
+  };
   return (
     <AppErrorBoundary
       key={attempt}
       resetKey={resetKey}
-      fallback={<Fallback onClose={onClose} retry={() => setAttempt((value) => value + 1)} />}
+      fallback={<Fallback onClose={onClose} retry={retry} />}
     >
       {children}
     </AppErrorBoundary>

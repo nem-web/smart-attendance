@@ -101,8 +101,12 @@ vi.mock("./pages/Parents/layouts/ParentDashboardLayout", async () => {
     ),
   };
 });
+const overview = vi.hoisted(() => vi.fn());
 vi.mock("./pages/Parents/ParentOverview", () => ({
-  default: () => <div data-testid="parent-dashboard">Parent Dashboard</div>,
+  default: () => {
+    overview();
+    return <div data-testid="parent-dashboard">Parent Dashboard</div>;
+  },
 }));
 
 function renderAt(path) {
@@ -241,6 +245,38 @@ describe("App route guards", () => {
   describe("Parent user", () => {
     beforeEach(() => {
       setAuth("parent");
+    });
+
+    it("keeps parent navigation available after the overview crashes", async () => {
+      overview.mockImplementation(() => {
+        throw new Error("Overview failed");
+      });
+      try {
+        renderAt("/parent/dashboard");
+        expect(await screen.findByRole("alert")).toHaveTextContent("Error loading component");
+        const layout = screen.getByTestId("parent-layout");
+        fireEvent.click(screen.getByRole("link", { name: "Academics" }));
+        expect(await screen.findByText(/Academics View/)).toBeInTheDocument();
+        expect(screen.getByTestId("parent-layout")).toBe(layout);
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      } finally {
+        overview.mockReset();
+      }
+    });
+
+    it("rechecks access on parent retry after sign-out", async () => {
+      overview.mockImplementation(() => { throw new Error("Overview failed"); });
+      try {
+        renderAt("/parent/dashboard");
+        await screen.findByRole("alert");
+        localStorage.clear();
+        overview.mockReset();
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByTestId("login-page")).toBeInTheDocument();
+        expect(screen.queryByTestId("parent-layout")).not.toBeInTheDocument();
+      } finally {
+        overview.mockReset();
+      }
     });
 
     it("preserves a healthy parent layout when switching nested routes", async () => {

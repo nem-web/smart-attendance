@@ -1,3 +1,4 @@
+import toast from "react-hot-toast";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import api from "../../../api/axiosClient";
@@ -13,7 +14,7 @@ vi.mock("../../../api/teacher", () => ({
   ]),
 }));
 vi.mock("../../../socket", () => ({
-  default: { connected: false, on: vi.fn(), off: vi.fn(), connect: vi.fn(), emit: vi.fn() },
+  createSocket: () => ({ connected: true, on: vi.fn(), off: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), emit: vi.fn() }),
 }));
 vi.mock("../RotatingQR", () => ({ default: () => null }));
 
@@ -27,6 +28,7 @@ describe("LiveAttendanceModal", () => {
     fireEvent.click(screen.getByText(/Stop & save$/));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+    toast.remove();
     expect(api.post).toHaveBeenCalledWith("/attendance/confirm", {
       subject_id: "subject-1",
       date: toLocalDate(),
