@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import os
 import time
 from contextlib import asynccontextmanager
@@ -45,6 +46,9 @@ if SENTRY_DSN := os.getenv("SENTRY_DSN"):
 
 # Track service start time
 service_start_time = time.time()
+
+# Health checks and the frontend call these without an API key
+PUBLIC_ROUTES = {"/health": ("GET",), "/health/ready": ("GET", "HEAD")}
 
 
 def _get_warmup_timeout_seconds() -> float:
@@ -110,8 +114,9 @@ def create_app() -> FastAPI:
 
     @app.middleware("http")
     async def enforce_api_key(request: Request, call_next):
-        if request.url.path == "/health/ready" and request.method in ("GET", "HEAD"):
+        if request.method in PUBLIC_ROUTES.get(request.scope["path"], ()):
             return await call_next(request)
+
         api_key = request.headers.get("X-API-Key")
         if not api_key:
             return JSONResponse(
