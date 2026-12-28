@@ -187,7 +187,7 @@ async def preview_report(
     """Return the verified students and the counters that the exports contain."""
     _check_date_range(start_date, end_date)
     subject, _ = await _get_subject_and_validate(subject_id, current_teacher)
-    missing_days = await apply_date_range(subject, start_date, end_date)
+    missing_days = await apply_date_range(subject, start_date, end_date, database=db)
 
     verified = [s for s in subject.get("students", []) if s.get("verified", False)]
     ids = [s["student_id"] for s in verified]
@@ -230,7 +230,9 @@ async def export_attendance_pdf(
         subject, teacher_id = await _get_subject_and_validate(
             subject_id, current_teacher
         )
-        missing_days = await apply_date_range(subject, start_date, end_date)
+        missing_days = await apply_date_range(
+            subject, start_date, end_date, database=db
+        )
 
         # --- Get teacher name ---
         teacher = await db.users.find_one({"_id": ObjectId(teacher_id)})
@@ -498,7 +500,7 @@ async def export_attendance_csv(
         subject, teacher_id = await _get_subject_and_validate(
             subject_id, current_teacher
         )
-        await apply_date_range(subject, start_date, end_date)
+        await apply_date_range(subject, start_date, end_date, database=db)
 
         # --- Get students with their attendance data from subject ---
         subject_students = subject.get("students", [])
@@ -613,7 +615,9 @@ async def export_combined_attendance_pdf(
             )
 
         missing_days = {
-            subject["_id"]: await apply_date_range(subject, start_date, end_date)
+            subject["_id"]: await apply_date_range(
+                subject, start_date, end_date, database=db
+            )
             for subject in subjects
         }
 

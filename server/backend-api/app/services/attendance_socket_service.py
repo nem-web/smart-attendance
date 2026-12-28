@@ -1,17 +1,17 @@
+from http.cookies import SimpleCookie
 import logging
 import time
 from datetime import datetime
 from typing import Dict, List, Any
 
+from fastapi import HTTPException
 import socketio
 from bson import ObjectId
 from bson import errors as bson_errors
-from pymongo import UpdateOne
 
 from app.core.config import ORIGINS, ML_CONFIDENT_THRESHOLD, ML_UNCERTAIN_THRESHOLD
 from app.db.mongo import db
-from app.services.attendance import log_grouped_attendance
-from app.services.attendance_daily import save_daily_summary
+from app.services.attendance_ledger import record_marks
 from app.utils.geo import calculate_distance
 from app.utils.jwt_token import decode_jwt
 from app.utils.school_time import school_today
@@ -41,16 +41,57 @@ session_locations: Dict[str, Dict[str, Any]] = {}
 _frame_last_processed: Dict[str, float] = {}
 _MIN_FRAME_INTERVAL = 0.5  # ~2 FPS per client
 
+# Authenticated socket identities captured at handshake (cookie/header/auth)
+_socket_users: Dict[str, Dict[str, Any]] = {}
+
+
+def _extract_token(environ, auth=None, data=None) -> str | None:
+    if isinstance(data, dict) and data.get("token"):
+        return data.get("token")
+    if isinstance(auth, dict) and auth.get("token"):
+        return auth.get("token")
+    if isinstance(environ, dict):
+        auth_header = environ.get("HTTP_AUTHORIZATION") or ""
+        if auth_header.startswith("Bearer "):
+            return auth_header.split(" ", 1)[1].strip()
+        cookie_header = environ.get("HTTP_COOKIE")
+        if cookie_header:
+            cookies = SimpleCookie()
+            cookies.load(cookie_header)
+            for key in ("access_token", "token"):
+                if key in cookies and cookies[key].value:
+                    return cookies[key].value
+    return None
+
+
+def _authenticate_socket(sid, environ=None, auth=None, data=None) -> dict | None:
+    token = _extract_token(environ, auth=auth, data=data)
+    if token:
+        try:
+            payload = decode_jwt(token)
+            if payload.get("type") == "access" and payload.get("user_id"):
+                user = {
+                    "user_id": str(payload["user_id"]),
+                    "role": payload.get("role"),
+                }
+                _socket_users[sid] = user
+                return user
+        except Exception:
+            return None
+    return _socket_users.get(sid)
+
 
 @sio.event
-async def connect(sid, environ):
+async def connect(sid, environ, auth=None):
     logger.info(f"Socket connected: {sid}")
+    _authenticate_socket(sid, environ=environ, auth=auth)
 
 
 @sio.event
 async def disconnect(sid):
     logger.info(f"Socket disconnected: {sid}")
     _frame_last_processed.pop(sid, None)
+    _socket_users.pop(sid, None)
 
 
 @sio.on("join_session")
@@ -59,6 +100,11 @@ async def handle_join_session(sid, data):
     Teacher joins a session room.
     Data: { sessionId, subjectId, latitude, longitude }
     """
+    auth_user = _socket_users.get(sid)
+    if auth_user and auth_user.get("role") not in ("teacher", "admin"):
+        await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+        return
+
     session_id = data.get("sessionId")
     subject_id = data.get("subjectId")
 
@@ -102,8 +148,27 @@ async def handle_scan_qr(sid, data):
     lon = data.get("longitude")
     timestamp = data.get("timestamp", datetime.utcnow().isoformat())
 
+    auth_user = _socket_users.get(sid)
+    if not auth_user:
+        await sio.emit("scan_error", {"message": "Authentication required"}, room=sid)
+        return
+
     if not session_id or not student_id:
         await sio.emit("scan_error", {"message": "Invalid data"}, room=sid)
+        return
+
+    if auth_user.get("role") == "student" and str(auth_user["user_id"]) != str(
+        student_id
+    ):
+        await sio.emit(
+            "scan_error",
+            {"message": "Forbidden: cannot scan for another student"},
+            room=sid,
+        )
+        return
+
+    if auth_user.get("role") not in ("student", "teacher", "admin"):
+        await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
         return
 
     # Get session info
@@ -112,9 +177,27 @@ async def handle_scan_qr(sid, data):
     teacher_lon = session_info.get("lon") if session_info else 0
     subject_id = session_info.get("subjectId") if session_info else None
 
-    if not subject_id:
-        # If subjectId is missing we can't persist, but we can still emit.
-        pass
+    if (
+        not subject_id
+        or not ObjectId.is_valid(subject_id)
+        or not ObjectId.is_valid(student_id)
+    ):
+        await sio.emit(
+            "scan_error", {"message": "Invalid session or student ID"}, room=sid
+        )
+        return
+
+    enrolled = await db.subjects.find_one(
+        {"_id": ObjectId(subject_id), "students.student_id": ObjectId(student_id)},
+        {"_id": 1},
+    )
+    if not enrolled:
+        await sio.emit(
+            "scan_error",
+            {"message": "Student not enrolled in this subject"},
+            room=sid,
+        )
+        return
 
     # 1. Proxy Calculation
     is_proxy = False
@@ -138,8 +221,10 @@ async def handle_scan_qr(sid, data):
             logger.error(f"Error calculating distance: {e}")
 
     # 2. Deduplication (Simple check in current buffer)
+    school_day = school_today().isoformat()
     already_scanned = any(
-        s["studentId"] == student_id for s in active_sessions.get(session_id, [])
+        s["studentId"] == student_id and s.get("schoolDay") == school_day
+        for s in active_sessions.get(session_id, [])
     )
 
     scan_status = "Proxy" if is_proxy else "Present"
@@ -149,6 +234,7 @@ async def handle_scan_qr(sid, data):
     scan_data = {
         "studentId": student_id,
         "timestamp": timestamp,
+        "schoolDay": school_day,
         "location": {"lat": lat, "lon": lon},
         "status": scan_status,
         "distance": proxy_distance,
@@ -417,253 +503,140 @@ async def handle_end_session(sid, data):
     Teacher ends an attendance session.
     Data: { sessionId }
     """
+    auth_user = _socket_users.get(sid)
+    if auth_user and auth_user.get("role") not in ("teacher", "admin"):
+        await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+        return
+
     session_id = data.get("sessionId")
     if session_id:
         logger.info(f"end_session requested for {session_id} by {sid}")
         await stop_and_save_session(session_id)
 
 
-async def flush_attendance_data():
-    """
-    Scheduled task to flush buffered attendance to MongoDB.
-    """
-    if not active_sessions:
-        return
+async def _save_buffer(session_id):
+    buffer = active_sessions.get(session_id, [])
+    batch = list(buffer)
+    if not batch:
+        return 0
 
-    logger.info("Flushing attendance data...")
-
-    for session_id, scans in list(active_sessions.items()):
-        if not scans:
+    remove_ids = set()
+    by_day = {}
+    for scan in batch:
+        subject = scan.get("subjectId") or session_locations.get(session_id, {}).get(
+            "subjectId"
+        )
+        student_id = scan.get("studentId")
+        if (
+            not subject
+            or not ObjectId.is_valid(str(subject))
+            or not student_id
+            or not ObjectId.is_valid(str(student_id))
+        ):
+            logger.warning(
+                "Rejecting malformed buffered scan in session %s: "
+                "subject=%s student=%s",
+                session_id,
+                subject,
+                student_id,
+            )
+            remove_ids.add(id(scan))
             continue
 
-        # We need subject_id to update db.subjects
-        # It should be in the scans or session_locations
-        # Assuming all scans in a session belong to the same subject
-        first_scan = scans[0]
-        subject_id = first_scan.get("subjectId")
+        day = scan.get("schoolDay") or school_today().isoformat()
+        by_day.setdefault((ObjectId(str(subject)), day), {}).setdefault(
+            ObjectId(str(student_id)), scan
+        )
 
-        if not subject_id:
-            # Fallback to session_locations
-            sess_loc = session_locations.get(session_id)
-            if sess_loc:
-                subject_id = sess_loc.get("subjectId")
-
-        if not subject_id:
-            logger.error(f"Cannot flush session {session_id}: Missing subjectId")
-            continue
-
+    saved_count = 0
+    first_transient_error = None
+    for (subject, day), scans in by_day.items():
+        marks = {uid: not scan["isProxy"] for uid, scan in scans.items()}
+        audit = {
+            uid: {
+                "sessionId": session_id,
+                "timestamp": scan.get("timestamp"),
+                "distance": scan.get("distance"),
+                "isProxy": scan["isProxy"],
+                "latitude": scan.get("location", {}).get("lat"),
+                "longitude": scan.get("location", {}).get("lon"),
+            }
+            for uid, scan in scans.items()
+        }
         try:
-            operations = []
-            today_str = school_today().isoformat()
-
-            # Deduplicate by student_id (first scan wins)
-            unique_scans = {s["studentId"]: s for s in scans}.values()
-
-            for scan in unique_scans:
-                student_oid = ObjectId(scan["studentId"])
-
-                attendance_record = {
-                    "date": today_str,
-                    "status": "Present",  # Or scan["status"]
-                    "timestamp": scan["timestamp"],
-                    "method": "qr",
-                    "sessionId": session_id,
-                    "isProxy": scan["isProxy"],
-                    "distance": scan["distance"],
-                }
-
-                # Update subjects collection - push to attendanceRecords
-                op_subjects = UpdateOne(
-                    {"_id": ObjectId(subject_id), "students.student_id": student_oid},
-                    {
-                        "$push": {"students.$.attendanceRecords": attendance_record},
-                        "$inc": {
-                            "students.$.attendance.present": 1,
-                            "students.$.attendance.total": 1,
-                        },
-                        "$set": {"students.$.attendance.lastMarkedAt": today_str},
-                    },
+            await record_marks(
+                db, subject, day, marks, method="socket", scan_audit=audit
+            )
+            for scan in scans.values():
+                remove_ids.add(id(scan))
+            saved_count += len(scans)
+        except HTTPException as exc:
+            if not (400 <= exc.status_code < 500):
+                first_transient_error = first_transient_error or exc
+                continue
+            if len(scans) == 1:
+                logger.warning(
+                    "Rejecting buffered scan in session %s (%s): %s",
+                    session_id,
+                    exc.status_code,
+                    exc.detail,
                 )
-                operations.append(op_subjects)
-
-            if operations:
-                await db.subjects.bulk_write(operations)
-                logger.info(
-                    f"Flushed {len(operations)} records for session {session_id}"
-                )
-
-                # Insert grouped logs
-                subject_doc = await db.subjects.find_one({"_id": ObjectId(subject_id)})
-                teacher_id = (
-                    subject_doc["professor_ids"][0]
-                    if subject_doc and subject_doc.get("professor_ids")
-                    else None
-                )
-
-                log_students_data = []
-                for scan in unique_scans:
-                    log_students_data.append(
-                        {
-                            "studentId": ObjectId(scan["studentId"]),
-                            "scanTime": scan["timestamp"],
-                            "method": "qr",
-                            "sessionId": session_id,
-                            "latitude": scan["location"]["lat"],
-                            "longitude": scan["location"]["lon"],
-                            "distance": scan["distance"],
-                            "isProxy": scan["isProxy"],
-                        }
+                for scan in scans.values():
+                    remove_ids.add(id(scan))
+                continue
+            # Isolate bad records in a mixed batch so valid scans still persist.
+            for uid, scan in scans.items():
+                try:
+                    await record_marks(
+                        db,
+                        subject,
+                        day,
+                        {uid: not scan["isProxy"]},
+                        method="socket",
+                        scan_audit={uid: audit[uid]},
                     )
+                    remove_ids.add(id(scan))
+                    saved_count += 1
+                except HTTPException as item_exc:
+                    if 400 <= item_exc.status_code < 500:
+                        logger.warning(
+                            "Rejecting buffered scan for student %s in session %s: %s",
+                            uid,
+                            session_id,
+                            item_exc.detail,
+                        )
+                        remove_ids.add(id(scan))
+                    else:
+                        first_transient_error = first_transient_error or item_exc
+                except Exception as item_exc:
+                    first_transient_error = first_transient_error or item_exc
+        except Exception as exc:
+            first_transient_error = first_transient_error or exc
 
-                updated_logs = None
-                if log_students_data:
-                    updated_logs = await log_grouped_attendance(
-                        subject_id=subject_id,
-                        date_str=today_str,
-                        students=log_students_data,
-                        teacher_id=teacher_id,
-                    )
+    if remove_ids:
+        buffer[:] = [s for s in buffer if id(s) not in remove_ids]
 
-                # Update Analytics
-                if updated_logs and "students" in updated_logs:
-                    present_count = len(updated_logs["students"])
-                    total_enrolled = (
-                        len(subject_doc.get("students", [])) if subject_doc else 0
-                    )
-                    absent_count = max(0, total_enrolled - present_count)
+    if first_transient_error is not None:
+        raise first_transient_error
 
-                    await save_daily_summary(
-                        subject_id=ObjectId(subject_id),
-                        teacher_id=teacher_id,
-                        record_date=today_str,
-                        present=present_count,
-                        absent=absent_count,
-                    )
+    return saved_count
 
-            # Clear flushed items (keep session active but clear buffer)
-            active_sessions[session_id] = []
 
-        except Exception as e:
-            logger.error(f"Error flushing session {session_id}: {e}")
+async def flush_attendance_data():
+    for session_id in list(active_sessions):
+        try:
+            await _save_buffer(session_id)
+        except Exception:
+            logger.exception("Failed to flush session %s", session_id)
 
 
 async def stop_and_save_session(session_id: str):
-    """
-    Triggers immediate flush for a specific session and clears it.
-    """
-    result_msg = "Session not found or empty"
-
-    if session_id in active_sessions:
-        # Reuse flush logic for this session?
-        # Or just copy paste for simplicity/isolation
-
-        # To reuse flush, we can just call it, but flush iterates all.
-        # Let's extract flush logic for one session?
-        # For MVP, I'll essentially run the same logic.
-
-        scans = active_sessions[session_id]
-        if scans:
-            subject_id = scans[0].get("subjectId")
-            if not subject_id:
-                sess_loc = session_locations.get(session_id)
-                if sess_loc:
-                    subject_id = sess_loc.get("subjectId")
-
-            if subject_id:
-                try:
-                    operations = []
-                    today_str = school_today().isoformat()
-                    unique_scans = {s["studentId"]: s for s in scans}.values()
-
-                    # Grouped Logs & Analytics
-                    subject_doc = await db.subjects.find_one(
-                        {"_id": ObjectId(subject_id)}
-                    )
-                    teacher_id = (
-                        subject_doc["professor_ids"][0]
-                        if subject_doc and subject_doc.get("professor_ids")
-                        else None
-                    )
-
-                    log_students_data = []
-                    for scan in unique_scans:
-                        student_oid = ObjectId(scan["studentId"])
-                        attendance_record = {
-                            "date": today_str,
-                            "status": "Present",
-                            "timestamp": scan["timestamp"],
-                            "method": "qr",
-                            "sessionId": session_id,
-                            "isProxy": scan["isProxy"],
-                            "distance": scan["distance"],
-                        }
-
-                        op_subjects = UpdateOne(
-                            {
-                                "_id": ObjectId(subject_id),
-                                "students.student_id": student_oid,
-                            },
-                            {
-                                "$push": {
-                                    "students.$.attendanceRecords": attendance_record
-                                },
-                                "$inc": {
-                                    "students.$.attendance.present": 1,
-                                    "students.$.attendance.total": 1,
-                                },
-                                "$set": {
-                                    "students.$.attendance.lastMarkedAt": today_str
-                                },
-                            },
-                        )
-                        operations.append(op_subjects)
-
-                        log_students_data.append(
-                            {
-                                "studentId": ObjectId(scan["studentId"]),
-                                "scanTime": scan["timestamp"],
-                                "method": "qr",
-                                "sessionId": session_id,
-                                "latitude": scan["location"]["lat"],
-                                "longitude": scan["location"]["lon"],
-                                "distance": scan["distance"],
-                                "isProxy": scan["isProxy"],
-                            }
-                        )
-
-                    updated_logs = None
-                    if log_students_data:
-                        updated_logs = await log_grouped_attendance(
-                            subject_id=subject_id,
-                            date_str=today_str,
-                            students=log_students_data,
-                            teacher_id=teacher_id,
-                        )
-
-                    if updated_logs and "students" in updated_logs:
-                        present_count = len(updated_logs["students"])
-                        total_enrolled = (
-                            len(subject_doc.get("students", [])) if subject_doc else 0
-                        )
-                        absent_count = max(0, total_enrolled - present_count)
-
-                        await save_daily_summary(
-                            subject_id=ObjectId(subject_id),
-                            teacher_id=teacher_id,
-                            record_date=today_str,
-                            present=present_count,
-                            absent=absent_count,
-                        )
-
-                    if operations:
-                        await db.subjects.bulk_write(operations)
-                        result_msg = f"Saved {len(operations)} records."
-                except Exception as e:
-                    logger.error(f"Error saving session {session_id}: {e}")
-                    result_msg = f"Error: {str(e)}"
-
-        del active_sessions[session_id]
-        if session_id in session_locations:
-            del session_locations[session_id]
-
-    return {"message": "Session closed", "details": result_msg}
+    try:
+        saved = await _save_buffer(session_id)
+    except Exception:
+        logger.exception("Failed to save session %s", session_id)
+        return {"message": "Session not saved", "details": "Retry pending"}
+    if not active_sessions.get(session_id):
+        active_sessions.pop(session_id, None)
+        session_locations.pop(session_id, None)
+    return {"message": "Session closed", "details": f"Processed {saved} scans."}

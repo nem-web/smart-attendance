@@ -1,0 +1,335 @@
+"""Check the projected counts against the student-facing HTTP endpoints."""
+
+import asyncio
+import csv
+from datetime import datetime, timezone
+
+import pytest
+import pytest_asyncio
+from bson import ObjectId
+
+from app.utils.school_time import school_today
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest_asyncio.fixture
+async def roster(db, login_teacher, student_token_header):
+    teacher, subject, student = ObjectId(), ObjectId(), ObjectId()
+    await db.users.insert_one({"_id": student, "role": "student", "name": "Sam"})
+    await db.students.insert_one({"userId": student, "subjects": [subject]})
+    await db.subjects.insert_one(
+        {
+            "_id": subject,
+            "professor_ids": [teacher],
+            "students": [{"student_id": student, "verified": True, "attendance": {}}],
+        }
+    )
+    return (
+        subject,
+        student,
+        await login_teacher(teacher),
+        student_token_header(str(student)),
+    )
+
+
+async def confirm(client, roster, present, day=None):
+    subject, student, headers, _ = roster
+    response = await client.post(
+        "/attendance/confirm",
+        headers=headers,
+        json={
+            "subject_id": str(subject),
+            "date": day or school_today().isoformat(),
+            "present_students": [str(student)] if present else [],
+            "absent_students": [] if present else [str(student)],
+        },
+    )
+    assert response.status_code == 200, response.text
+
+
+async def scan(client, roster):
+    subject, _, _, headers = roster
+    return await client.post(
+        "/attendance/mark-qr",
+        headers=headers,
+        json={
+            "subjectId": str(subject),
+            "date": datetime.now(timezone.utc).isoformat(),
+            "sessionId": "class",
+            "token": "fixture",
+            "latitude": 0,
+            "longitude": 0,
+        },
+    )
+
+
+async def check_totals(client, db, roster, present, total=1):
+    subject, _, _, headers = roster
+    profile = await client.get("/students/me/profile", headers=headers)
+    subjects = await client.get("/students/me/subjects", headers=headers)
+    assert profile.status_code == subjects.status_code == 200
+    summary = profile.json()["attendance"]
+    course = subjects.json()[0]
+    daily = await db.attendance_daily.find_one({"subjectId": subject})
+    days = list(daily["daily"].values()) if daily else []
+    actual = {
+        "subjects": (course["attended"], course["total"]),
+        "profile": (summary["present"], summary["total_classes"]),
+        "daily": (sum(d["present"] for d in days), sum(d["total"] for d in days)),
+    }
+    assert actual == dict.fromkeys(actual, (present, total))
+    assert summary["absent"] == sum(d["absent"] for d in days) == total - present
+
+
+async def test_profile_matches_confirmed_subject(client, db, roster):
+    await confirm(client, roster, True)
+    await check_totals(client, db, roster, 1)
+
+
+async def test_correct_then_repeat_and_reverse(client, db, roster):
+    await confirm(client, roster, True)
+    await confirm(client, roster, False)
+    await confirm(client, roster, False)
+    await check_totals(client, db, roster, 0)
+    await confirm(client, roster, True)
+    await check_totals(client, db, roster, 1)
+
+
+async def test_replay_older_day_after_newer_confirmation(client, db, roster):
+    for day in ("2026-01-01", "2026-01-02", "2026-01-01"):
+        await confirm(client, roster, True, day)
+    await check_totals(client, db, roster, 2, 2)
+
+
+async def test_qr_then_teacher_correction(client, db, roster):
+    response = await scan(client, roster)
+    assert response.status_code == 200, response.text
+    await check_totals(client, db, roster, 1)
+    assert (await scan(client, roster)).status_code == 409
+    await confirm(client, roster, False)
+    await check_totals(client, db, roster, 0)
+
+
+async def test_concurrent_scans(client, db, roster):
+    results = await asyncio.gather(scan(client, roster), scan(client, roster))
+    assert sorted(r.status_code for r in results) == [200, 409]
+    assert await db.attendance.count_documents({}) == 1
+    await check_totals(client, db, roster, 1)
+
+
+async def test_signed_qr_and_socket_do_not_override_teacher(
+    client, db, roster, monkeypatch
+):
+    from app.services import attendance_socket_service as sockets
+    from app.services import qr_service
+    from app.utils.qr_token import create_qr_token
+
+    subject, student, _, headers = roster
+    monkeypatch.setattr(qr_service, "qr_attendance_col", db.qr_attendance)
+    response = await client.post(
+        "/attendance/qr-mark",
+        headers=headers,
+        json={"student_id": str(student), "qr_token": create_qr_token(str(subject))},
+    )
+    assert response.status_code == 200, response.text
+    await check_totals(client, db, roster, 1)
+    await confirm(client, roster, False)
+    monkeypatch.setitem(
+        sockets.active_sessions,
+        "replay",
+        [{"subjectId": str(subject), "studentId": str(student), "isProxy": False}],
+    )
+    result = await sockets.stop_and_save_session("replay")
+    assert result["message"] == "Session closed"
+    await check_totals(client, db, roster, 0)
+
+
+async def test_failure_rolls_back_all_writes(db, roster, monkeypatch):
+    from app.services import attendance_ledger as ledger
+
+    async def fail(**kwargs):
+        raise RuntimeError("simulated failure")
+
+    subject, student, _, _ = roster
+    monkeypatch.setattr(ledger, "save_daily_summary", fail)
+    with pytest.raises(RuntimeError, match="simulated failure"):
+        await ledger.record_marks(db, subject, "2026-01-01", {student: True})
+    for collection in (db.attendance, db.attendance_logs, db.attendance_daily):
+        assert await collection.count_documents({}) == 0
+    assert (await db.subjects.find_one({}))["students"][0]["attendance"] == {}
+
+
+async def test_reports_and_analytics_after_log_expiry(client, db, roster):
+    subject, _, teacher, _ = roster
+    await confirm(client, roster, True, "2026-01-01")
+    await confirm(client, roster, False, "2026-01-02")
+    await db.attendance_logs.delete_many({})
+    await confirm(client, roster, True, "2026-01-01")
+    await check_totals(client, db, roster, 1, 2)
+    analytics = await client.get(f"/analytics/subject/{subject}", headers=teacher)
+    assert analytics.status_code == 200, analytics.text
+    assert analytics.json()["attendance"] == 50
+    for params, totals in [
+        ({}, ["2", "1"]),
+        ({"end_date": "2026-01-01"}, ["1", "1"]),
+        ({"start_date": "2026-01-02"}, ["1", "0"]),
+    ]:
+        response = await client.get(
+            "/reports/export/csv",
+            headers=teacher,
+            params={"subject_id": str(subject), **params},
+        )
+        assert response.status_code == 200, response.text
+        assert list(csv.reader(response.text.splitlines()))[-1][2:4] == totals
+
+
+async def test_partial_roster_then_confirm_without_date(client, db, roster):
+    subject, _, teacher, _ = roster
+    second = ObjectId()
+    await db.subjects.update_one(
+        {"_id": subject}, {"$push": {"students": {"student_id": second}}}
+    )
+    await confirm(client, roster, True)
+    await check_totals(client, db, roster, 1)
+    response = await client.post(
+        "/attendance/confirm",
+        headers=teacher,
+        json={
+            "subject_id": str(subject),
+            "present_students": [],
+            "absent_students": [str(second)],
+        },
+    )
+    assert response.status_code == 200
+    daily = (await db.attendance_daily.find_one({}))["daily"][
+        school_today().isoformat()
+    ]
+    assert (daily["present"], daily["absent"], daily["total"]) == (1, 1, 2)
+
+
+@pytest.mark.parametrize("conflict", [False, True])
+async def test_safe_backfill_is_repeatable(db, roster, conflict):
+    from scripts.reconcile_attendance import reconcile
+
+    subject, _, _, _ = roster
+    records = [{"date": "2026-01-01", "status": "Present"}]
+    if conflict:
+        records.append({"date": "2026-01-01", "status": "Absent"})
+    await db.subjects.update_one(
+        {"_id": subject},
+        {
+            "$set": {
+                "students.0.attendanceRecords": records,
+                "students.0.attendance": {"present": 1, "absent": 0, "total": 1},
+            }
+        },
+    )
+    before = await db.subjects.find_one({})
+    report = await reconcile(db, subject)
+    assert report["candidate_marks"] == 1
+    assert bool(report["conflicts"]) == conflict
+    assert await db.attendance.count_documents({}) == 0
+    assert await db.attendance_daily.count_documents({}) == 0
+    assert await db.subjects.find_one({}) == before
+    result = await reconcile(db, subject, apply=True)
+    assert result["applied"] == (not conflict)
+    assert await db.attendance.count_documents({}) == int(not conflict)
+    assert await db.attendance_daily.count_documents({}) == int(not conflict)
+    again = await reconcile(db, subject, apply=True)
+    assert not again["applied"]
+    if not conflict:
+        assert again["candidate_marks"] == 0
+        assert not again["conflicts"]
+
+
+async def test_socket_day_survives_later_flush(client, db, roster, monkeypatch):
+    from app.services import attendance_socket_service as sockets
+
+    subject, student, _, _ = roster
+    scan_data = {
+        "subjectId": str(subject),
+        "studentId": str(student),
+        "isProxy": True,
+        "schoolDay": "2026-01-04",
+    }
+    monkeypatch.setitem(sockets.active_sessions, "late", [scan_data])
+    await sockets.flush_attendance_data()
+    mark = await db.attendance.find_one({})
+    assert mark["date"] == "2026-01-04"
+    await check_totals(client, db, roster, 0)
+    await confirm(client, roster, True, "2026-01-04")
+    await check_totals(client, db, roster, 1)
+
+
+async def test_face_result_requires_confirmation(client, db, roster, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    from app.api.routes.attendance import ml_client
+
+    subject, student, teacher, _ = roster
+    await db.students.update_one(
+        {"userId": student},
+        {"$set": {"verified": True, "name": "Sam", "face_embeddings": [[0.1]]}},
+    )
+    monkeypatch.setattr(
+        ml_client,
+        "detect_faces",
+        AsyncMock(return_value={"success": True, "faces": [{"embedding": [0.1]}]}),
+    )
+    match = {"student_id": str(student), "distance": 0.1, "status": "present"}
+    monkeypatch.setattr(
+        ml_client,
+        "batch_match",
+        AsyncMock(return_value={"success": True, "matches": [match]}),
+    )
+    response = await client.post(
+        "/attendance/mark",
+        headers={**teacher, "X-Device-ID": "fixture"},
+        json={"subject_id": str(subject), "image": "dGVzdA=="},
+    )
+    assert response.status_code == 200, response.text
+    face = response.json()["faces"][0]
+    assert face["status"] == "present"
+    assert face["student"]["id"] == str(student)
+    assert await db.attendance.count_documents({}) == 0
+    await confirm(client, roster, True)
+    assert (await scan(client, roster)).status_code == 409
+    await check_totals(client, db, roster, 1)
+
+
+async def test_qr_audit_survives_correction_without_token(client, db, roster):
+    assert (await scan(client, roster)).status_code == 200
+    assert (await scan(client, roster)).status_code == 409
+    await confirm(client, roster, False)
+    first, correction = (await db.attendance_logs.find_one({}))["students"]
+    assert first["sessionId"] == "class"
+    assert first["isProxy"] is False
+    assert first["distance"] == first["latitude"] == first["longitude"] == 0
+    assert "token" not in first
+    assert "sessionId" not in correction
+    assert correction["present"] is False
+
+
+async def test_buffered_scan_audit(db, roster, monkeypatch):
+    from app.services import attendance_socket_service as sockets
+
+    subject, student, _, _ = roster
+    stamp = "2026-01-04T20:00:00+00:00"
+    scan_data = {
+        "subjectId": str(subject),
+        "studentId": str(student),
+        "schoolDay": "2026-01-05",
+        "timestamp": stamp,
+        "location": {"lat": 1.25, "lon": 2.5},
+        "isProxy": True,
+        "distance": 125.75,
+    }
+    monkeypatch.setitem(sockets.active_sessions, "room", [scan_data])
+    await sockets.stop_and_save_session("room")
+    (event,) = (await db.attendance_logs.find_one({}))["students"]
+    assert event["scanTime"] == stamp
+    assert event["sessionId"] == "room"
+    assert event["isProxy"] is True and event["present"] is False
+    assert event["distance"] == 125.75
+    assert (event["latitude"], event["longitude"]) == (1.25, 2.5)

@@ -1,12 +1,12 @@
 from pydantic import BaseModel, Field
-from datetime import date
+from datetime import date as Date
 from typing import Optional, List
 
 
 class AttendanceCreate(BaseModel):
     student_id: str
     class_id: str
-    date: date
+    date: Date
     period: int
     present: bool
     marked_by: Optional[str]
@@ -19,7 +19,7 @@ class AttendanceOut(AttendanceCreate):
 
 class AttendanceConfirm(BaseModel):
     subject_id: str
-    date: date
+    date: Optional[Date] = None
     present_students: List[str]
     absent_students: List[str]
 

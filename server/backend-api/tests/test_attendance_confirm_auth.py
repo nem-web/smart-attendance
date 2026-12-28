@@ -38,16 +38,12 @@ def db():
     )
     db.subjects.update_one = AsyncMock()
     db.subjects.bulk_write = AsyncMock()
-    db.attendance_logs.find_one = AsyncMock(return_value=None)
     return db
 
 
 @pytest.fixture
 def writes(db):
-    """The writers that keep a history of confirmed attendance."""
-    return MagicMock(
-        log=AsyncMock(return_value=None), summary=AsyncMock(), marked=AsyncMock()
-    )
+    return AsyncMock()
 
 
 @pytest.fixture
@@ -70,9 +66,7 @@ def confirm(db, writes):
     with (
         patch("app.api.deps.db", db),
         patch.object(attendance, "db", db),
-        patch.object(attendance, "log_grouped_attendance", writes.log),
-        patch.object(attendance, "save_daily_summary", writes.summary),
-        patch.object(attendance, "save_marked_students", writes.marked),
+        patch.object(attendance, "record_marks", writes),
         TestClient(app) as client,
     ):
         yield _confirm
@@ -81,8 +75,7 @@ def confirm(db, writes):
 def assert_nothing_written(db, writes):
     db.subjects.update_one.assert_not_awaited()
     db.subjects.bulk_write.assert_not_awaited()
-    writes.log.assert_not_awaited()
-    writes.summary.assert_not_awaited()
+    writes.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -115,16 +108,6 @@ def test_teacher_of_the_subject_is_recorded(confirm, db, writes):
     assert response.status_code == 200
     assert response.json() == {"ok": True, "present_updated": 1, "absent_updated": 1}
 
-    confirmed_by = {
-        op._filter["students.student_id"]: op._doc["$set"][
-            "students.$.attendance.lastConfirmedBy"
-        ]
-        for op in db.subjects.bulk_write.await_args.args[0]
-    }
-    assert confirmed_by == {ENROLLED: str(TEACHER), ENROLLED_TOO: str(TEACHER)}
-
-    log = writes.log.await_args.kwargs
-    assert log["teacher_id"] == TEACHER
-    assert [s["markedBy"] for s in log["students"]] == [TEACHER]
-    assert writes.summary.await_args.kwargs["teacher_id"] == TEACHER
-    writes.marked.assert_awaited_once_with(SUBJECT, DATE, absent=[ENROLLED_TOO])
+    writes.assert_awaited_once_with(
+        db, SUBJECT, DATE, {ENROLLED: True, ENROLLED_TOO: False}, teacher=TEACHER
+    )

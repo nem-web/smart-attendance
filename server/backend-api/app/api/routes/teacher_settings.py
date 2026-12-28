@@ -505,7 +505,7 @@ async def get_students_attendance_trends(
 ):
     """
     Calculate attendance trends for all students in a subject.
-    Compares current week vs previous week attendance using attendance_logs.
+    Compare weeks using durable marks, including days older than the audit TTL.
     """
     from datetime import datetime, timedelta
 
@@ -558,71 +558,46 @@ async def get_students_attendance_trends(
         except ValueError:
             continue
 
-        if date_obj >= current_week_start:
+        if current_week_start <= date_obj <= today:
             current_week_classes.append(date_str)
         elif previous_week_start <= date_obj <= previous_week_end:
             previous_week_classes.append(date_str)
 
-    trends = {}
+    async def week_counts(days):
+        pipeline = [
+            {"$match": {"subject_id": subj_id, "period": 0, "date": {"$in": days}}},
+            {
+                "$group": {
+                    "_id": "$student_id",
+                    "total": {"$sum": 1},
+                    "count": {"$sum": {"$cond": ["$present", 1, 0]}},
+                }
+            },
+        ]
+        return {
+            doc["_id"]: (doc["count"], doc["total"])
+            async for doc in db.attendance.aggregate(pipeline)
+        }
 
+    current = await week_counts(current_week_classes)
+    previous = await week_counts(previous_week_classes)
+    trends = {}
     for student_entry in subject_students:
         student_id = student_entry["student_id"]
         student_id_str = str(student_id)
-
-        # Query attendance_logs for this student in this subject
-        # attendance_logs schema:
-        # { subjectId, date, students: [{ studentId, scanTime, method }] }
-
-        # Current week attendance
-        current_week_pipeline = [
-            {
-                "$match": {
-                    "subjectId": subj_id,
-                    "date": {"$in": current_week_classes},
-                }
-            },
-            {"$unwind": "$students"},
-            {
-                "$match": {
-                    "students.studentId": student_id,
-                }
-            },
-            {"$count": "count"},
-        ]
-        current_week_count = 0
-        async for doc in db.attendance_logs.aggregate(current_week_pipeline):
-            current_week_count = doc.get("count", 0)
-
-        # Previous week attendance
-        previous_week_pipeline = [
-            {
-                "$match": {
-                    "subjectId": subj_id,
-                    "date": {"$in": previous_week_classes},
-                }
-            },
-            {"$unwind": "$students"},
-            {
-                "$match": {
-                    "students.studentId": student_id,
-                }
-            },
-            {"$count": "count"},
-        ]
-        previous_week_count = 0
-        async for doc in db.attendance_logs.aggregate(previous_week_pipeline):
-            previous_week_count = doc.get("count", 0)
+        current_week_count, current_total = current.get(student_id, (0, 0))
+        previous_week_count, previous_total = previous.get(student_id, (0, 0))
 
         # Calculate percentages
         current_percentage = (
-            round((current_week_count / len(current_week_classes)) * 100, 1)
-            if len(current_week_classes) > 0
+            round((current_week_count / current_total) * 100, 1)
+            if current_total > 0
             else 0
         )
 
         previous_percentage = (
-            round((previous_week_count / len(previous_week_classes)) * 100, 1)
-            if len(previous_week_classes) > 0
+            round((previous_week_count / previous_total) * 100, 1)
+            if previous_total > 0
             else 0
         )
 

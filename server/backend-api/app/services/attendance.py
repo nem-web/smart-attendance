@@ -29,17 +29,12 @@ async def ensure_indexes():
 
 async def mark_attendance(attendance_payload: dict):
     """
-    Mark student attendance after validating input and checking for duplicates.
+    Legacy attendance helper.
 
-    Args:
-        attendance_payload (dict): The attendance data containing student_id,
-            class_id, etc.
-
-    Returns:
-        dict: The created attendance record
-
-    Raises:
-        HTTPException: If validation fails or duplicate exists
+    Daily attendance (period == 0 with ObjectId IDs) is routed through
+    ``record_marks`` so active daily writes cannot bypass the canonical ledger.
+    Period-specific (period != 0) records remain keyed by
+    (student_id, class_id, date, period).
     """
     try:
         # 1. Validate required fields
@@ -50,6 +45,36 @@ async def mark_attendance(attendance_payload: dict):
         if missing_fields:
             logger.warning("Invalid attendance input", missing_fields=missing_fields)
             raise ValueError(f"Missing required fields: {', '.join(missing_fields)}")
+
+        if (
+            payload.get("period") == 0
+            and ObjectId.is_valid(str(payload.get("student_id")))
+            and ObjectId.is_valid(str(payload.get("class_id")))
+        ):
+            from app.services.attendance_ledger import mark_id, record_marks
+
+            subject_oid = ObjectId(str(payload["class_id"]))
+            student_oid = ObjectId(str(payload["student_id"]))
+            day_str = str(payload["date"])
+            present = bool(
+                payload["present"]
+                if "present" in payload
+                else str(payload["status"]).lower() == "present"
+            )
+            teacher = payload.get("marked_by")
+            await record_marks(
+                db,
+                subject_oid,
+                day_str,
+                {student_oid: present},
+                teacher=ObjectId(str(teacher))
+                if teacher and ObjectId.is_valid(str(teacher))
+                else teacher,
+                method=str(payload.get("method") or "legacy"),
+            )
+            return await attendance_col.find_one(
+                {"_id": mark_id(subject_oid, student_oid, day_str)}
+            )
 
         # 2. Check for duplicate attendance
         # Check if attendance already exists for this student, class, date, period

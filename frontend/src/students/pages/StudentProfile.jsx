@@ -109,9 +109,7 @@ export default function StudentProfile() {
   // Calculate data outside of conditional rendering
   const img = data?.image_url;
   const subjectsData = mySubjects ||  [];
-  const totalPresent =  subjectsData.reduce((acc, sub) => acc + (sub.attended || 0), 0);
-  const totalClasses = subjectsData.reduce((acc, sub) => acc + (sub.total || 0), 0);
-  const overallPercentage = totalClasses > 0 ? (totalPresent / totalClasses) * 100 : 0;
+  const overallPercentage = data?.attendance?.percentage ?? 0;
   const isOverallOnTrack = overallPercentage >= 75;
 
   return (
@@ -452,7 +450,7 @@ export default function StudentProfile() {
                     {t("profile.summary.overall")}
                   </span>
                   <span className="font-bold text-[var(--text-main)] text-lg">
-                    {data?.attendance?.percentage ?? "0%"}
+                    {overallPercentage}%
                   </span>
                 </div>
                 <div className="h-3 w-full bg-[var(--bg-secondary)] rounded-full overflow-hidden">
@@ -481,8 +479,7 @@ export default function StudentProfile() {
                     {t("profile.summary.total")}
                   </p>
                   <p className="text-xl font-bold text-[var(--text-main)] mt-1">
-                    {(data?.attendance?.present ?? 0) +
-                      (data?.attendance?.absent ?? 0)}
+                    {data?.attendance?.total_classes ?? 0}
                   </p>
                 </div>
               </div>
