@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends
 import time
-import numpy as np
 
 from app.schemas.requests import (
     EncodeFaceRequest,
@@ -54,9 +53,6 @@ async def encode_face(request: EncodeFaceRequest):
                 success=False, error=error_msg, error_code=error_code
             )
 
-        # Convert PIL image to numpy array
-        image_np = np.array(image)
-
         faces = detect_faces(image_np)
 
         if not faces:
@@ -109,15 +105,12 @@ async def detect_faces_api(request: DetectFacesRequest):
 
     try:
         # Validate and decode image directly to NumPy array (more efficient)
-        success, image_bytes, image_np, error_msg, error_code = (
+        success, _image_bytes, image_np, error_msg, error_code = (
             validate_and_decode_image_to_numpy(request.image_base64)
         )
 
         if not success:
             return DetectFacesResponse(success=False, error=error_msg)
-
-        # Convert PIL image to numpy array
-        image_np = np.array(image)
 
         faces = detect_faces(image_np)
         h, w, _ = image_np.shape
