@@ -45,7 +45,6 @@ export default function ManageSchedule() {
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [holidaysModalOpen, setHolidaysModalOpen] = useState(false);
   const [examModalOpen, setExamModalOpen] = useState(false);
-  const [importModalOpen, setImportModalOpen] = useState(false);
   const [holidays, setHolidays] = useState([]);
   const [exams, setExams] = useState([]);
   const yearScrollRef = useRef(null);

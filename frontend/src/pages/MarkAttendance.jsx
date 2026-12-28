@@ -243,8 +243,10 @@ export default function MarkAttendance() {
 
     if (!token) {
       console.warn("Socket Connect: No token found in localStorage");
-      setMlStatus("checking");
-      api.get('/auth/me').catch(e => console.error("Auth check failed", e));
+      api
+        .get('/auth/me')
+        .then(() => setMlStatus("checking"))
+        .catch(e => console.error("Auth check failed", e));
       return;
     }
 
@@ -307,7 +309,7 @@ export default function MarkAttendance() {
     socket.on("frame_skipped", onFrameSkipped);
 
     if (socket.connected) {
-      setMlStatus("ready");
+      queueMicrotask(() => setMlStatus("ready"));
     } else {
       socket.connect();
     }
