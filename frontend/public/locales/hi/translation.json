@@ -334,7 +334,10 @@
     "no_match_filter": "फ़िल्टर \"{{filter}}\" के साथ \"{{query}}\" से कोई छात्र मेल नहीं खाता",
     "no_match_selected_filter": "चयनित फ़िल्टर \"{{filter}}\" से कोई छात्र मेल नहीं खाता",
     "pagination": {
+      "label": "छात्र सूची पृष्ठ",
       "showing": "{{total}} छात्रों में से {{current}} दिखाए जा रहे हैं",
+      "showing_range": "{{total}} में से {{from}}–{{to}} छात्र दिखाए जा रहे हैं",
+      "page_info": "पृष्ठ {{current}} / {{total}}",
       "previous": "पिछला",
       "next": "अगला"
     },
