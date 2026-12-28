@@ -8,7 +8,7 @@ export default function ProtectedRoute({ children, allowedRoles }) {
   const token = localStorage.getItem("token");
   const user = getStoredUser();
 
-  if (!token || !user || !user.role) {
+  if (!token || !user || typeof user.role !== "string" || !user.role.trim()) {
     return <Navigate to="/login" state={{ from: location }} replace />;
   }
 

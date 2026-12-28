@@ -142,6 +142,13 @@ describe("App route guards", () => {
       expect(await screen.findByTestId("login-page")).toBeInTheDocument();
     });
 
+    it("redirects to /login when user role is not a string", async () => {
+      localStorage.setItem("token", "valid-token");
+      localStorage.setItem("user", JSON.stringify({ id: 1, role: 123 }));
+      renderAt("/dashboard");
+      expect(await screen.findByTestId("login-page")).toBeInTheDocument();
+    });
+
     it.each([
       ["/login", "login-page"],
       ["/register", "register-page"],
