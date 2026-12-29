@@ -21,7 +21,7 @@ export default function Register() {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const [step, setStep] = useState(1);
-  const [role, setRole] = useState(null); // 'student' or 'teacher'
+  const [role, setRole] = useState(null); // 'student', 'teacher' or 'parent'
   const [showPassword, setShowPassword] = useState(false);
 
   const handleRoleSelect = (selectedRole) => {
@@ -38,7 +38,8 @@ export default function Register() {
     employee_id: "",
     phone: "",
     roll: "",
-    year: ""
+    year: "",
+    invitation_token: ""
   });
 
   const [loading, setLoading] = useState(false);
@@ -63,7 +64,10 @@ export default function Register() {
         email: formData.email,
         password: formData.password,
         college_name: formData.collegeName,
-        branch: formData.branch,
+        branch: role !== "parent" ? formData.branch : undefined,
+        invitation_token: role === "parent"
+          ? formData.invitation_token.trim()
+          : undefined,
         employee_id: role === "teacher" ? formData.employee_id : undefined,
         phone: role === "teacher" ? formData.phone : undefined,
         year: role === "student" ? formData.year : undefined,
@@ -147,6 +151,22 @@ export default function Register() {
                     <p className="text-sm text-[var(--text-body)] opacity-80">{t('register.role_teacher_desc')}</p>
                   </div>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleRoleSelect("parent")}
+                  className="w-full p-4 border border-[var(--border-color)] rounded-2xl hover:border-[var(--primary)] transition-all flex items-center gap-4 text-left"
+                >
+                  <User size={24} />
+                  <div>
+                    <h3 className="font-semibold text-[var(--text-main)]">
+                      {t("register.role_parent", { defaultValue: "Parent" })}
+                    </h3>
+                    <p className="text-sm text-[var(--text-body)]">
+                      {t("register.role_parent_desc", { defaultValue: "Register using a parent invitation" })}
+                    </p>
+                  </div>
+                </button>
               </div>
             )}
 
@@ -209,6 +229,8 @@ export default function Register() {
                   </div>
                 </div>
                 {/* -------- Branch -------- */}
+{role !== "parent" && (
+
                 <div className="space-y-1.5">
                   <label className="text-sm font-semibold text-[var(--text-main)]">{t('register.branch')}</label>
                   <div className="relative">
@@ -231,6 +253,27 @@ export default function Register() {
                     />
                   </div>
                 </div>
+
+)}
+
+{role === "parent" && (
+                  <div className="space-y-1.5">
+                    <label htmlFor="parent-invitation" className="text-sm font-semibold text-[var(--text-main)]">
+                      {t("register.parent_invitation", { defaultValue: "Invitation token" })}
+                    </label>
+                    <input
+                      id="parent-invitation"
+                      type="password"
+                      name="invitation_token"
+                      value={formData.invitation_token}
+                      onChange={handleChange}
+                      autoComplete="off"
+                      required
+                      className="w-full px-4 py-3 bg-[var(--bg-secondary)] border border-[var(--border-color)] rounded-xl"
+                    />
+                  </div>
+                )}
+
                 {/* ROLE SPECIFIC FIELDS */}
 
                 {role === "student" && (

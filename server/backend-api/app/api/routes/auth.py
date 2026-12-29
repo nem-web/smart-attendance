@@ -1,3 +1,4 @@
+from pymongo.errors import DuplicateKeyError
 import uuid
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, Request, Response
 from fastapi.responses import RedirectResponse
@@ -38,6 +39,7 @@ from ...schemas.device_binding import (
     VerifyDeviceBindingOtpResponse,
 )
 from ...core.security import hash_password, verify_password
+from ...services.parent_invitation import consume_parent_invitation
 
 # from ...core.email import send_verification_email
 from ...core.email import BrevoEmailService
@@ -71,11 +73,20 @@ async def register(
     payload: RegisterRequest,
     background_tasks: BackgroundTasks,
 ):
-    # Check existing user
-    existing = await db.users.find_one({"email": payload.email})
+    # Preserve existing registration behaviour for non-parent roles.
+    if payload.role == "parent" and not (
+        payload.invitation_token and payload.invitation_token.strip()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid, expired, or already-used parent invitation",
+        )
 
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
+    if payload.role != "parent":
+        existing = await db.users.find_one({"email": payload.email})
+
+        if existing:
+            raise HTTPException(status_code=400, detail="Email already registered")
 
     # Generate random verification link
     verification_token = secrets.token_urlsafe(32)
@@ -101,8 +112,60 @@ async def register(
     }
     # Insert into users collection
     try:
-        result = await db.users.insert_one(user_doc)
+        if payload.role == "parent":
+            # Parent accounts must complete email verification.
+            user_doc["is_verified"] = False
+
+            async with await db.client.start_session() as session:
+
+                async def register_parent(transaction_session):
+                    accepted = await consume_parent_invitation(
+                        db,
+                        payload.invitation_token,
+                        payload.email,
+                        session=transaction_session,
+                    )
+
+                    if not accepted:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                "Invalid, expired, or already-used parent invitation"
+                            ),
+                        )
+
+                    existing = await db.users.find_one(
+                        {"email": payload.email},
+                        session=transaction_session,
+                    )
+
+                    if existing:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Unable to complete parent registration",
+                        )
+
+                    return await db.users.insert_one(
+                        user_doc, session=transaction_session
+                    )
+
+                result = await session.with_transaction(register_parent)
+        else:
+            result = await db.users.insert_one(user_doc)
+
         created_user_id = result.inserted_id
+
+    except HTTPException:
+        raise
+    except DuplicateKeyError as e:
+        if payload.role == "parent":
+            raise HTTPException(
+                status_code=400,
+                detail="Unable to complete parent registration",
+            ) from e
+        raise HTTPException(
+            status_code=500, detail="Failed to create user"
+        ) from e
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to create user") from e
 
@@ -821,6 +884,12 @@ async def google_callback(request: Request):
         raise HTTPException(
             status_code=400,
             detail="No account associated with this Google email. Please sign up first.",  # noqa: E501
+        )
+
+    if user.get("role") == "parent" and google_user.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail="Please verify your Google email first.",
         )
 
     if not user.get("is_verified", False):
