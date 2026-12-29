@@ -90,7 +90,9 @@ async def _consume_recovery_otp(user_doc, otp):
         {
             "_id": user_doc["_id"],
             "attendance_device_recovery_otp_hash": stored,
-            "attendance_device_recovery_otp_expires_at": {"$gt": datetime.now(timezone.utc)},
+            "attendance_device_recovery_otp_expires_at": {
+                "$gt": datetime.now(timezone.utc),
+            },
         },
         {"$unset": OTP_FIELDS},
     )
