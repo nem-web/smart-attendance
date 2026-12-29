@@ -85,3 +85,69 @@ export function LoadingFallback() {
     </div>
   );
 }
+
+export function AnalyticsSkeleton() {
+  return (
+    <div
+      className="min-h-screen bg-[var(--bg-primary)] p-6 space-y-6 animate-pulse"
+      role="status"
+      aria-label="Loading analytics"
+    >
+      <span className="sr-only">Loading analytics...</span>
+
+      {/* Header */}
+      <div className="flex justify-between items-center">
+        <div className="space-y-2">
+          <div className="h-7 w-48 rounded bg-gray-300 dark:bg-gray-600" />
+          <div className="h-4 w-64 rounded bg-gray-300 dark:bg-gray-600" />
+        </div>
+        <div className="h-10 w-32 rounded bg-gray-300 dark:bg-gray-600" />
+      </div>
+
+      {/* Statistics cards */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {Array.from({ length: 3 }).map((_, index) => (
+          <div
+            key={index}
+            className="rounded-lg bg-[var(--bg-secondary)] p-6 space-y-4"
+          >
+            <div className="h-4 w-28 rounded bg-gray-300 dark:bg-gray-600" />
+            <div className="h-8 w-20 rounded bg-gray-300 dark:bg-gray-600" />
+            <div className="h-3 w-36 rounded bg-gray-300 dark:bg-gray-600" />
+          </div>
+        ))}
+      </div>
+
+      {/* Charts and leaderboards */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 rounded-lg bg-[var(--bg-secondary)] p-6 space-y-5">
+          <div className="h-5 w-40 rounded bg-gray-300 dark:bg-gray-600" />
+          <div className="h-64 rounded bg-gray-300 dark:bg-gray-600" />
+        </div>
+
+        <div className="rounded-lg bg-[var(--bg-secondary)] p-6 space-y-5">
+          <div className="h-5 w-36 rounded bg-gray-300 dark:bg-gray-600" />
+          <div className="h-48 rounded-full bg-gray-300 dark:bg-gray-600 mx-auto w-48" />
+          <div className="h-4 w-full rounded bg-gray-300 dark:bg-gray-600" />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+        {[0, 1].map((index) => (
+          <div
+            key={index}
+            className="rounded-lg bg-[var(--bg-secondary)] p-6 space-y-4"
+          >
+            <div className="h-5 w-40 rounded bg-gray-300 dark:bg-gray-600" />
+            {[0, 1, 2].map((item) => (
+              <div
+                key={item}
+                className="h-12 rounded bg-gray-300 dark:bg-gray-600"
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
