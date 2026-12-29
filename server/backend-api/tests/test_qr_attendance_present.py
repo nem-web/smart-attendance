@@ -12,11 +12,14 @@ from bson import ObjectId
 from fastapi import Response
 from app.api.routes.attendance import mark_attendance_qr
 from app.schemas.attendance import QRAttendanceRequest
+from app.utils.school_time import school_today
 
 
 def _make_fake_db(session_doc: dict, student_doc: dict):
     db = MagicMock()
-    db.users.find_one = AsyncMock(return_value={"_id": student_doc["userId"], "role": "student"})
+    db.users.find_one = AsyncMock(
+        return_value={"_id": student_doc["userId"], "role": "student"}
+    )
     db.subjects.find_one = AsyncMock(
         return_value={
             "_id": ObjectId(session_doc["subjectId"]),
@@ -42,7 +45,7 @@ async def test_qr_attendance_remains_present_when_proxy_suspected():
     db = _make_fake_db(session_doc, student_doc)
     payload = QRAttendanceRequest(
         subjectId=str(subject_oid),
-        date=datetime.now(timezone.utc).date().isoformat(),
+        date=school_today().isoformat(),
         token="tok-1",
         sessionId="sess-1",
         latitude=28.7,
@@ -53,10 +56,14 @@ async def test_qr_attendance_remains_present_when_proxy_suspected():
 
     with (
         patch("app.api.routes.attendance.db", db),
-        patch("app.api.routes.attendance.record_marks", new_callable=AsyncMock) as mock_record,
+        patch(
+            "app.api.routes.attendance.record_marks", new_callable=AsyncMock
+        ) as mock_record,
         patch("app.api.routes.attendance.sio.emit", new_callable=AsyncMock),
     ):
-        res = await mark_attendance_qr(payload=payload, request=request, response=Response(), current_user=user)
+        res = await mark_attendance_qr(
+            payload=payload, request=request, response=Response(), current_user=user
+        )
 
     assert res["proxy_suspected"] is True
     mock_record.assert_awaited_once()
@@ -80,7 +87,7 @@ async def test_qr_attendance_present_when_unflagged():
     db = _make_fake_db(session_doc, student_doc)
     payload = QRAttendanceRequest(
         subjectId=str(subject_oid),
-        date=datetime.now(timezone.utc).date().isoformat(),
+        date=school_today().isoformat(),
         token="tok-2",
         sessionId="sess-2",
         latitude=28.6,
@@ -91,10 +98,14 @@ async def test_qr_attendance_present_when_unflagged():
 
     with (
         patch("app.api.routes.attendance.db", db),
-        patch("app.api.routes.attendance.record_marks", new_callable=AsyncMock) as mock_record,
+        patch(
+            "app.api.routes.attendance.record_marks", new_callable=AsyncMock
+        ) as mock_record,
         patch("app.api.routes.attendance.sio.emit", new_callable=AsyncMock),
     ):
-        res = await mark_attendance_qr(payload=payload, request=request, response=Response(), current_user=user)
+        res = await mark_attendance_qr(
+            payload=payload, request=request, response=Response(), current_user=user
+        )
 
     assert res["proxy_suspected"] is False
     mock_record.assert_awaited_once()
