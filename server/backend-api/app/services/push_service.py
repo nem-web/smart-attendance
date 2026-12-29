@@ -1,0 +1,136 @@
+"""
+Web Push subscriptions and delivery.
+
+Endpoints and keys let anyone holding them push to a browser, so they are
+never written to logs.
+"""
+
+import asyncio
+import json
+import logging
+from datetime import datetime, timezone
+from typing import List
+
+from bson import ObjectId
+from pywebpush import WebPushException, webpush
+from urllib3.util import parse_url
+
+from ..core.config import VAPID_PRIVATE_KEY, VAPID_PUBLIC_KEY, VAPID_SUBJECT
+from ..db.mongo import db
+
+logger = logging.getLogger(__name__)
+
+# The server posts to whatever endpoint it stores, so only the browser vendors'
+# push services are accepted.
+PUSH_HOSTS = ("fcm.googleapis.com",)
+PUSH_HOST_SUFFIXES = (
+    ".push.services.mozilla.com",
+    ".push.apple.com",
+    ".notify.windows.com",
+)
+PUSH_TIMEOUT_SECONDS = 10
+# How long the push service keeps a message for an offline device
+PUSH_TTL_SECONDS = 24 * 60 * 60
+
+# Fixed texts: no names, subjects or attendance data leave the server
+MESSAGES = {
+    "assignment": {
+        "title": "Assignment reminder",
+        "body": "Open Smart Attendance to see the details.",
+    },
+    "exam": {
+        "title": "Exam alert",
+        "body": "Open Smart Attendance to see the details.",
+    },
+}
+
+
+def is_configured() -> bool:
+    return bool(VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY and VAPID_SUBJECT)
+
+
+def is_allowed_endpoint(endpoint: str) -> bool:
+    if "\\" in endpoint or any(char.isspace() for char in endpoint):
+        return False
+    try:
+        # The same parser requests uses, so the checked host is the called host
+        url = parse_url(endpoint)
+    except ValueError:
+        return False
+    host = url.host or ""
+    return (
+        url.scheme == "https"
+        and url.auth is None
+        and url.port in (None, 443)
+        and (host in PUSH_HOSTS or host.endswith(PUSH_HOST_SUFFIXES))
+    )
+
+
+async def save_subscription(user_id: str, endpoint: str, keys: dict) -> None:
+    # An endpoint identifies one browser, which belongs to whoever opted in last
+    await db.push_subscriptions.update_one(
+        {"endpoint": endpoint},
+        {
+            "$set": {"user_id": ObjectId(user_id), "keys": keys},
+            "$setOnInsert": {"created_at": datetime.now(timezone.utc)},
+        },
+        upsert=True,
+    )
+
+
+async def delete_subscription(user_id: str, endpoint: str) -> int:
+    result = await db.push_subscriptions.delete_one(
+        {"endpoint": endpoint, "user_id": ObjectId(user_id)}
+    )
+    return result.deleted_count
+
+
+def _send(subscription: dict, data: str) -> None:
+    webpush(
+        subscription_info={
+            "endpoint": subscription["endpoint"],
+            "keys": subscription["keys"],
+        },
+        data=data,
+        vapid_private_key=VAPID_PRIVATE_KEY,
+        # A new dict each time: pywebpush adds the audience to it
+        vapid_claims={"sub": VAPID_SUBJECT},
+        timeout=PUSH_TIMEOUT_SECONDS,
+        ttl=PUSH_TTL_SECONDS,
+    )
+
+
+async def _deliver(subscription: dict, data: str) -> None:
+    try:
+        await asyncio.to_thread(_send, subscription, data)
+    except WebPushException as error:
+        # An error response is falsy, so compare with None
+        response = error.response
+        status = None if response is None else response.status_code
+        if status in (404, 410):
+            await db.push_subscriptions.delete_one({"_id": subscription["_id"]})
+        else:
+            logger.warning("Push delivery failed: status=%s", status)
+    except Exception as error:
+        # The message can hold the endpoint, so only the type is logged
+        logger.warning("Push delivery failed: %s", type(error).__name__)
+
+
+async def notify_students(emails: List[str], kind: str) -> None:
+    """Push a reminder to every subscribed browser of these students."""
+    if not is_configured():
+        return
+
+    try:
+        students = await db.students.find(
+            {"email": {"$in": list(emails)}}, {"userId": 1}
+        ).to_list(None)
+        user_ids = [s["userId"] for s in students if s.get("userId")]
+        subscriptions = await db.push_subscriptions.find(
+            {"user_id": {"$in": user_ids}}
+        ).to_list(None)
+
+        data = json.dumps(MESSAGES[kind])
+        await asyncio.gather(*(_deliver(s, data) for s in subscriptions))
+    except Exception as error:
+        logger.warning("Push notification run failed: %s", type(error).__name__)

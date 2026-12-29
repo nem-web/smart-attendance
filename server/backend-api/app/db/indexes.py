@@ -60,6 +60,13 @@ async def create_indexes(db: AsyncIOMotorDatabase):
         )
         logger.info("Created indexes for refresh_tokens collection.")
 
+        # Push Subscriptions Collection
+        # 1. Unique index on endpoint: one record per browser.
+        await db.push_subscriptions.create_index([("endpoint", ASCENDING)], unique=True)
+        # 2. Index on user_id: Optimizes finding the browsers to push to.
+        await db.push_subscriptions.create_index([("user_id", ASCENDING)])
+        logger.info("Created indexes for push_subscriptions collection.")
+
         logger.info("All database indexes creation initiated.")
     except Exception as e:
         logger.error(f"Error creating database indexes: {e}")

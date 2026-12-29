@@ -1138,6 +1138,9 @@ async def logout(request: Request):
 
         await db.refresh_tokens.update_many(revoke_filter, {"$set": {"revoked": True}})
 
+        # A shared browser must not keep receiving this user's pushes
+        await db.push_subscriptions.delete_many({"user_id": obj_id})
+
         update_query = {}
 
         stored_session = user.get("current_active_session")
