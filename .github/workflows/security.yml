@@ -5,22 +5,26 @@ on:
     branches: [ "main" ]
   schedule:
     - cron: '0 0 * * 0' # Weekly on Sunday
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   python-security:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
-      
+      - uses: actions/checkout@v7
+
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: '3.11'
-          
+
       - name: Install bandit
-        run: pip install bandit
-        
+        run: python -m pip install --upgrade pip bandit
+
       - name: Run bandit
         # Exclude tests/venv directories
         run: bandit -r server/ -x server/backend-api/tests,server/ml-service/tests,server/backend-api/.venv
@@ -29,19 +33,19 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
-      
+      - uses: actions/checkout@v7
+
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '20'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
-          
+
       - name: Install dependencies
         working-directory: frontend
         run: npm ci
-        
+
       - name: Run npm audit
         working-directory: frontend
         run: npm audit --audit-level=high
@@ -50,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     name: Gitleaks
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - uses: gitleaks/gitleaks-action@v2
