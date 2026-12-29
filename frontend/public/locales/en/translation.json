@@ -138,6 +138,15 @@
       "on_track": "On track for finals",
       "off_track": "Needs improvement"
     },
+    "push_card": {
+      "title": "Push reminders",
+      "enable": "Turn on",
+      "disable": "Turn off",
+      "denied": "Blocked. Allow notifications in your browser settings.",
+      "unsupported": "Not supported here. On iPhone or iPad, add the app to your Home Screen first.",
+      "unavailable": "Not available right now.",
+      "error": "Could not update push reminders"
+    },
     "subjects_card": {
       "title": "Subjects",
       "desc": "Keep your current subjects up to date for accurate attendance reports.",

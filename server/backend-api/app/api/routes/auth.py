@@ -1143,6 +1143,9 @@ async def logout(request: Request):
         stored_session = user.get("current_active_session")
         if session_id and stored_session == hash_session_id(session_id):
             update_query["$unset"] = {"current_active_session": 1}
+            # A shared browser must not keep receiving this user's pushes. An
+            # older session must not remove the current one's subscription.
+            await db.push_subscriptions.delete_many({"user_id": obj_id})
 
         if user.get("role") == "student":
             update_query.setdefault("$set", {})["last_logout_time"] = datetime.now(

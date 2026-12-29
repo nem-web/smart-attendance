@@ -7,6 +7,26 @@ from typing import List, Optional, Literal
 from pydantic import BaseModel, EmailStr, Field
 
 
+class PushKeys(BaseModel):
+    """Encryption keys of a browser push subscription."""
+
+    p256dh: str = Field(..., min_length=1, max_length=200)
+    auth: str = Field(..., min_length=1, max_length=100)
+
+
+class PushSubscriptionRequest(BaseModel):
+    """Request to subscribe this browser to push notifications."""
+
+    endpoint: str = Field(..., max_length=2048)
+    keys: PushKeys
+
+
+class PushUnsubscribeRequest(BaseModel):
+    """Request to remove a browser's push subscription."""
+
+    endpoint: str = Field(..., max_length=2048)
+
+
 class SendAbsenceNotificationRequest(BaseModel):
     """Request to send absence notification."""
 

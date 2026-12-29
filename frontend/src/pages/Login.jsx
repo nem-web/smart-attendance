@@ -4,6 +4,7 @@ import { Mail, Lock, Eye, EyeOff, Globe } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import EnhancedThemeToggle from "../components/EnhancedThemeToggle";
 import { updateOfflineSession } from "../utils/offlineStorage";
+import { removeBrowserPushSubscription } from "../utils/pushSubscription";
 // Make sure this path matches your actual file structure
 import DeviceBindingOtpModal from "../components/DeviceBindingOtpModal"; 
 import { getApiBaseUrl } from "../api/apiBase";
@@ -71,6 +72,8 @@ export default function Login() {
         localStorage.setItem("device_uuid", data.device_id);
       }
       updateOfflineSession();
+      // A previous account's session may have ended without a logout
+      removeBrowserPushSubscription();
 
       // Handle role case sensitivity
       const userRole = data.role ? data.role.toLowerCase() : "";
