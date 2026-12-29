@@ -361,9 +361,7 @@ async def get_status(db, user_id, user_doc=None):
     return {
         "has_active_device": active is not None,
         "status": ACTIVE if active is not None else "none",
-        "credential_fingerprint": (
-            active["credential_id_hash"][:12] if active else None
-        ),
+        "credential_fingerprint": active["credential_id_hash"][:12] if active else None,
         "enrolled_at": (active.get("activated_at") or active.get("created_at"))
         if active
         else None,
