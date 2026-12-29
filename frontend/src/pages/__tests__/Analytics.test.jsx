@@ -255,4 +255,25 @@ describe("Analytics Page", () => {
       expect(fetchAttendanceTrend).toHaveBeenCalledTimes(2);
     });
   });
+
+  it("renders empty states when analytics has no results", async () => {
+  fetchTopPerformers.mockResolvedValue({ data: [] });
+  fetchClassRisk.mockResolvedValue({ data: [] });
+
+  render(<Analytics />);
+
+  const bestList = await screen.findByTestId(
+    "best-performing-list"
+  );
+
+  const supportList = screen.getByTestId(
+    "needing-support-list"
+  );
+
+  expect(bestList).toBeInTheDocument();
+  expect(supportList).toBeInTheDocument();
+
+  expect(within(bestList).queryByText("Grade 9A")).not.toBeInTheDocument();
+  expect(within(supportList).queryByText("Grade 11C")).not.toBeInTheDocument();
+});
 });
