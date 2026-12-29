@@ -57,7 +57,11 @@ def normalize_provider_date(raw_value: Any, tz_name: str = "UTC") -> datetime.da
     """
     if isinstance(raw_value, datetime.datetime):
         tz = ZoneInfo(tz_name)
-        dt = raw_value if raw_value.tzinfo else raw_value.replace(tzinfo=datetime.timezone.utc)
+        dt = (
+            raw_value
+            if raw_value.tzinfo
+            else raw_value.replace(tzinfo=datetime.timezone.utc)
+        )
         return dt.astimezone(tz).date()
     if isinstance(raw_value, datetime.date):
         return raw_value
@@ -247,7 +251,8 @@ async def fetch_public_holidays(
                 response = await client.get(url)
                 if response.status_code == 404:
                     raise HolidayProviderError(
-                        f"Country code '{normalized_country}' is not supported by holiday provider."
+                        f"Country code '{normalized_country}' is not supported "
+                        "by holiday provider."
                     )
                 response.raise_for_status()
                 payload = response.json()
@@ -268,7 +273,8 @@ async def fetch_public_holidays(
         ) from exc
     except httpx.RequestError as exc:
         raise HolidayProviderError(
-            "Could not reach holiday calendar provider. Existing holidays were not changed."
+            "Could not reach holiday calendar provider. "
+            "Existing holidays were not changed."
         ) from exc
     except ValueError as exc:
         raise HolidayProviderError(

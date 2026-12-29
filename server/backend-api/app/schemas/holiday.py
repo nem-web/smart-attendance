@@ -210,7 +210,10 @@ class HolidayImportSelection(BaseModel):
     )
     expected_existing_name: Optional[str] = Field(
         default=None,
-        description="Existing holiday name reviewed during preview; prevents replacing changed entries",
+        description=(
+            "Existing holiday name reviewed during preview; "
+            "prevents replacing changed entries"
+        ),
     )
 
 

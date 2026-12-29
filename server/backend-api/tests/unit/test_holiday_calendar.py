@@ -4,18 +4,12 @@ from __future__ import annotations
 
 import datetime
 import json
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 from pydantic import ValidationError
-
-BACKEND_DIR = Path(__file__).resolve().parents[2]
-if str(BACKEND_DIR) not in sys.path:
-    sys.path.insert(0, str(BACKEND_DIR))
 
 from app.schemas.holiday import (
     HolidayCalendarConfigRequest,
@@ -74,12 +68,20 @@ def test_schema_validation_rejects_invalid_config():
 
 def test_normalize_provider_date_respects_timezone_boundaries():
     # Plain ISO dates stay unchanged regardless of timezone
-    assert normalize_provider_date("2026-01-26", "Asia/Kolkata") == datetime.date(2026, 1, 26)
-    assert normalize_provider_date("2026-01-26", "America/New_York") == datetime.date(2026, 1, 26)
+    assert normalize_provider_date("2026-01-26", "Asia/Kolkata") == datetime.date(
+        2026, 1, 26
+    )
+    assert normalize_provider_date("2026-01-26", "America/New_York") == datetime.date(
+        2026, 1, 26
+    )
 
     # UTC timestamp near midnight shifts according to institution timezone
-    assert normalize_provider_date("2026-01-25T23:30:00Z", "Asia/Kolkata") == datetime.date(2026, 1, 26)
-    assert normalize_provider_date("2026-01-26T02:00:00Z", "America/New_York") == datetime.date(2026, 1, 25)
+    assert normalize_provider_date(
+        "2026-01-25T23:30:00Z", "Asia/Kolkata"
+    ) == datetime.date(2026, 1, 26)
+    assert normalize_provider_date(
+        "2026-01-26T02:00:00Z", "America/New_York"
+    ) == datetime.date(2026, 1, 25)
 
 
 def test_parse_provider_holidays_filters_by_region():
@@ -114,7 +116,11 @@ def test_parse_provider_holidays_filters_by_region():
 def test_build_holiday_preview_deduplicates_and_flags_manual_overrides():
     candidates = [
         {"date": datetime.date(2026, 1, 1), "name": "New Year's Day", "region": "US"},
-        {"date": datetime.date(2026, 1, 1), "name": "New Year Duplicate", "region": "US"},
+        {
+            "date": datetime.date(2026, 1, 1),
+            "name": "New Year Duplicate",
+            "region": "US",
+        },
         {"date": datetime.date(2026, 1, 26), "name": "Founders Day", "region": "US"},
         {"date": datetime.date(2026, 7, 4), "name": "Independence Day", "region": "US"},
     ]
@@ -148,12 +154,16 @@ async def test_fetch_public_holidays_success_multi_year():
         if request.url.path.endswith("/2026/US"):
             return httpx.Response(
                 200,
-                json=[{"date": "2026-12-25", "name": "Christmas Day", "counties": None}],
+                json=[
+                    {"date": "2026-12-25", "name": "Christmas Day", "counties": None}
+                ],
             )
         if request.url.path.endswith("/2027/US"):
             return httpx.Response(
                 200,
-                json=[{"date": "2027-01-01", "name": "New Year's Day", "counties": None}],
+                json=[
+                    {"date": "2027-01-01", "name": "New Year's Day", "counties": None}
+                ],
             )
         return httpx.Response(404)
 
@@ -359,7 +369,9 @@ async def test_manual_add_holiday_returns_409_on_duplicate_key_error():
     payload = HolidayCreate(date=datetime.date(2026, 1, 26), name="Republic Day")
     with patch.object(holidays_route, "db", fake_db):
         with pytest.raises(HTTPException) as exc_info:
-            await holidays_route.add_holiday(payload, current={"teacher": {"_id": "teacher-1"}})
+            await holidays_route.add_holiday(
+                payload, current={"teacher": {"_id": "teacher-1"}}
+            )
 
     assert exc_info.value.status_code == 409
     assert "2026-01-26" in exc_info.value.detail

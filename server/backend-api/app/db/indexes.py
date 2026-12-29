@@ -78,7 +78,7 @@ async def create_indexes(db: AsyncIOMotorDatabase):
         await db.push_subscriptions.create_index([("user_id", ASCENDING)])
         logger.info("Created indexes for push_subscriptions collection.")
 
-        # Holidays Collection: prevent duplicate dates per teacher on concurrent imports.
+        # Holidays Collection: prevent duplicate dates per teacher on concurrent writes.
         await db.holidays.create_index(
             [("teacher_id", ASCENDING), ("date", ASCENDING)], unique=True
         )

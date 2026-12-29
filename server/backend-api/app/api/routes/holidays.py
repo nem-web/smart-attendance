@@ -195,7 +195,7 @@ async def preview_calendar_holidays(
     payload: HolidayCalendarConfigRequest,
     current: dict = Depends(get_current_teacher),
 ):
-    """Fetch candidate holidays from the provider and preview conflicts without persisting."""
+    """Fetch candidate holidays and preview conflicts without persisting."""
     teacher_oid = current["teacher"]["_id"]
 
     try:
@@ -235,7 +235,7 @@ async def import_calendar_holidays(
     payload: HolidayCalendarImportRequest,
     current: dict = Depends(get_current_teacher),
 ):
-    """Persist reviewed holiday candidates with provenance and deterministic deduplication."""
+    """Persist reviewed holiday candidates with provenance and deduplication."""
     teacher_oid = current["teacher"]["_id"]
     effective_region = (payload.region or payload.country_code).upper()
 
@@ -278,7 +278,7 @@ async def import_calendar_holidays(
                     persisted.append(_doc_to_response(updated_doc))
                 overwritten_count += 1
             else:
-                # Entry changed or disappeared since preview — do not silently overwrite.
+                # Entry changed or disappeared since preview; do not overwrite.
                 skipped_count += 1
             continue
 
