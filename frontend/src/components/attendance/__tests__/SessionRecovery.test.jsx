@@ -26,7 +26,19 @@ vi.mock("../../../api/teacher", () => ({
   ]),
 }));
 
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+  vi.clearAllMocks();
+  window.sessionStorage?.clear();
+  socket.connected = true;
+  socket.emit.mockImplementation((event, payload, cb) => {
+    if (event === "join_session" && typeof cb === "function") {
+      cb({ ok: true, sessionId: payload?.sessionId, generation: "test:1" });
+    }
+    if (event === "end_session" && typeof cb === "function") {
+      cb({ ok: true, status: "closed", message: "Session closed" });
+    }
+  });
+});
 
 afterEach(() => {
   toast.remove();
@@ -120,7 +132,11 @@ it("drops prior scans and removes old listeners when the session changes", async
   rerender(<StartAttendanceModal {...props} sessionId="second" />);
   expect(socket.off).toHaveBeenCalledWith("student_scanned", old);
   expect(socket.disconnect).toHaveBeenCalledOnce();
-  expect(socket.emit).toHaveBeenCalledWith("join_session", expect.objectContaining({ sessionId: "second" }));
+  expect(socket.emit).toHaveBeenCalledWith(
+    "join_session",
+    expect.objectContaining({ sessionId: "second" }),
+    expect.any(Function)
+  );
   expect(screen.getByText(/0 checked in/)).toBeInTheDocument();
   fireEvent.click(screen.getByText("All students"));
   await screen.findByText("Alex");
@@ -310,7 +326,7 @@ it("does not resubmit or end twice when closing after failed HTTP confirmation",
   const { props } = await start();
   api.post.mockRejectedValueOnce(new Error("No response"));
   fireEvent.click(screen.getByText(/Stop & save$/));
-  await waitFor(() => expect(screen.getByText(/Stop & save$/)).toBeEnabled());
+  await waitFor(() => expect(screen.getByRole("button", { name: /Stop & save|Retry save/ })).toBeEnabled());
   fireEvent.click(screen.getByRole("button", { name: "Close attendance" }));
   fireEvent.click(screen.getByText("Keep reviewing"));
   expect(props.onClose).not.toHaveBeenCalled();

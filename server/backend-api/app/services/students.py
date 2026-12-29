@@ -13,8 +13,7 @@ async def get_student_profile(user_id: str):
     if not student:
         return None
 
-    # 3. Attendance summary
-    attendance_summary = await build_attendance_summary(student["_id"])
+    present = absent = 0
 
     # 4. Populate subjects (ObjectId → subject objects)
     subject_ids = student.get("subjects", [])
@@ -22,15 +21,23 @@ async def get_student_profile(user_id: str):
     subjects = []
     if subject_ids:
         subject_cursor = db["subjects"].find({"_id": {"$in": subject_ids}})
+        courses = [sub async for sub in subject_cursor]
+        for sub in courses:
+            for entry in sub.get("students", []):
+                if str(entry.get("student_id")) == str(student["userId"]):
+                    att = entry.get("attendance", {})
+                    present += att.get("present", 0)
+                    absent += att.get("absent", 0)
         subjects = [
             {
                 "_id": str(sub["_id"]),
                 "name": sub.get("name"),
                 "code": sub.get("code"),
             }
-            async for sub in subject_cursor
+            for sub in courses
         ]
 
+    attendance_summary = await build_attendance_summary(student, present, absent)
     # 5. Build clean API-safe profile
     profile = {
         "id": str(student["_id"]),
@@ -60,25 +67,18 @@ async def get_student_profile(user_id: str):
     return profile
 
 
-async def build_attendance_summary(student_doc_id: ObjectId):
-    """
-    Returns:
-    {
-      total_classes,
-      present,
-      absent,
-      percentage,
-      forecasted_score,
-      recent_attendance: [...]
+async def build_attendance_summary(student, present, absent):
+    # Match /me/subjects for counts. Keep legacy history visible during rollout.
+    q = {
+        "$or": [
+            {
+                "student_id": student["userId"],
+                "subject_id": {"$in": student.get("subjects", [])},
+            },
+            {"student_id": student["_id"], "period": {"$ne": 0}},
+        ]
     }
-    """
-
-    q = {"student_id": student_doc_id}
-
-    total_classes = await db["attendance"].count_documents(q)
-    present = await db["attendance"].count_documents({**q, "present": True})
-    absent = total_classes - present
-
+    total_classes = present + absent
     percentage = round((present / total_classes) * 100, 2) if total_classes else 0
     forecasted_score = 2 if percentage < 50 else 5
 

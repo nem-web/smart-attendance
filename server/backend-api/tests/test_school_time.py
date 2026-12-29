@@ -1,8 +1,7 @@
 """Attendance must be saved and read under the school's date, not the server's."""
 
 from datetime import date, datetime, timezone
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from bson import ObjectId
@@ -70,16 +69,10 @@ async def test_live_sessions_are_saved_under_the_school_date(save):
         "isProxy": False,
     }
     db = MagicMock()
-    db.subjects.bulk_write = AsyncMock()
-    db.subjects.find_one = AsyncMock(
-        return_value={"professor_ids": [TEACHER], "students": [{}]}
-    )
-    log = AsyncMock(return_value={"students": [{}]})
-    summary = AsyncMock()
+    write = AsyncMock()
     with (
         patch.object(sockets, "db", db),
-        patch.object(sockets, "log_grouped_attendance", log),
-        patch.object(sockets, "save_daily_summary", summary),
+        patch.object(sockets, "record_marks", write),
         patch.dict(sockets.active_sessions, {"session": [scan]}, clear=True),
     ):
         if save == "flush":
@@ -87,11 +80,9 @@ async def test_live_sessions_are_saved_under_the_school_date(save):
         else:
             await sockets.stop_and_save_session("session")
 
-    assert summary.await_args.kwargs["record_date"] == SCHOOL_DATE
-    assert log.await_args.kwargs["date_str"] == SCHOOL_DATE
-    update = db.subjects.bulk_write.await_args.args[0][0]._doc
-    assert update["$set"]["students.$.attendance.lastMarkedAt"] == SCHOOL_DATE
-    assert update["$push"]["students.$.attendanceRecords"]["date"] == SCHOOL_DATE
+    write.assert_awaited_once_with(
+        db, SUBJECT, SCHOOL_DATE, {STUDENT: True}, method="socket", scan_audit=ANY
+    )
 
 
 async def mark_qr(db, qr_date, log=None):
@@ -105,7 +96,7 @@ async def mark_qr(db, qr_date, log=None):
     )
     with (
         patch.object(attendance, "db", db),
-        patch.object(attendance, "log_grouped_attendance", log or AsyncMock()),
+        patch.object(attendance, "record_marks", log or AsyncMock()),
         patch.object(attendance, "sio", MagicMock(emit=AsyncMock())),
     ):
         await attendance.mark_attendance_qr.__wrapped__(
@@ -118,18 +109,28 @@ async def test_qr_attendance_is_saved_under_the_school_date():
     db = MagicMock()
     db.users.find_one = AsyncMock(return_value={"_id": STUDENT})
     db.students.find_one = AsyncMock(return_value=None)
-    # The first lookup finds the subject, the second finds no earlier attendance
-    db.subjects.find_one = AsyncMock(side_effect=[{"_id": SUBJECT}, None])
-    db.subjects.update_one = AsyncMock(return_value=SimpleNamespace(modified_count=1))
-    log = AsyncMock()
-    # Made at 18:31 UTC on Sunday, which is 00:01 on Monday at the school
-    await mark_qr(db, "2026-01-04T18:31:00.000Z", log)
+    db.subjects.find_one = AsyncMock(return_value={"_id": SUBJECT})
+    write = AsyncMock()
+    payload = QRAttendanceRequest(
+        subjectId=str(SUBJECT),
+        date=NOW_UTC.isoformat(),
+        sessionId="session",
+        token="token",
+        latitude=0,
+        longitude=0,
+    )
+    with (
+        patch.object(attendance, "db", db),
+        patch.object(attendance, "record_marks", write),
+        patch.object(attendance, "sio", MagicMock(emit=AsyncMock())),
+    ):
+        await attendance.mark_attendance_qr.__wrapped__(
+            payload, MagicMock(), MagicMock(), {"id": str(STUDENT), "role": "student"}
+        )
 
-    already_marked = db.subjects.find_one.await_args.args[0]["students"]["$elemMatch"]
-    assert already_marked["attendance.lastMarkedAt"] == SCHOOL_DATE
-    update = db.subjects.update_one.await_args.args[1]
-    assert update["$set"]["students.$.attendance.lastMarkedAt"] == SCHOOL_DATE
-    assert log.await_args.kwargs["date_str"] == SCHOOL_DATE
+    write.assert_awaited_once_with(
+        db, SUBJECT, SCHOOL_DATE, {STUDENT: True}, method="qr", scan_audit=ANY
+    )
 
 
 @pytest.mark.asyncio
@@ -174,7 +175,7 @@ async def test_dashboard_reads_the_school_date_and_week():
 async def test_student_trends_use_the_school_week():
     async def present_once(pipeline):
         if SCHOOL_DATE in pipeline[0]["$match"]["date"]["$in"]:
-            yield {"count": 1}
+            yield {"_id": STUDENT, "count": 1, "total": 1}
 
     db = MagicMock()
     db.subjects.find_one = AsyncMock(
@@ -183,7 +184,7 @@ async def test_student_trends_use_the_school_week():
     db.attendance_daily.find_one = AsyncMock(
         return_value={"daily": {"2026-01-02": {}, SCHOOL_DATE: {}}}
     )
-    db.attendance_logs.aggregate = present_once
+    db.attendance.aggregate = present_once
     with patch.object(teacher_settings, "db", db):
         trends = await teacher_settings.get_students_attendance_trends(
             str(SUBJECT), {"id": str(TEACHER)}

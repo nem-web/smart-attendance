@@ -20,7 +20,8 @@ from pymongo import ASCENDING
 from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.db.mongo import db
-from app.db.nonce_store import consume_nonce
+from app.db.nonce_store import consume_nonce, release_nonce
+from app.services.attendance_ledger import record_marks
 from app.utils.school_time import school_today
 from app.utils.qr_token import (
     create_qr_token,
@@ -108,6 +109,15 @@ async def validate_qr_and_mark(
     Raises HTTPException with the appropriate status code on failure.
     """
 
+    # Validate student_id format before any DB or nonce operations.
+    try:
+        student_oid = ObjectId(student_id)
+    except (InvalidId, TypeError):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid student_id",
+        )
+
     # ── Step 1: Verify JWT signature + structural validity ──────
     # `decode_qr_token` checks signature, expiry (`exp`), required claims.
     # If the token was tampered with or is structurally invalid this raises
@@ -171,6 +181,7 @@ async def validate_qr_and_mark(
             detail="Invalid course_id in QR token",
         )
     today_str = school_today().isoformat()
+    course_oid = ObjectId(course_id)
     existing = await qr_attendance_col.find_one(
         {
             "student_id": student_id,
@@ -184,10 +195,41 @@ async def validate_qr_and_mark(
             detail="Attendance already marked for this course today",
         )
 
-    # ── Step 5: Replay protection (nonce) ───────────────────────
+    existing_daily = await db.attendance.find_one(
+        {
+            "subject_id": course_oid,
+            "student_id": student_oid,
+            "date": today_str,
+            "period": 0,
+        }
+    )
+    if isinstance(existing_daily, dict):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Attendance already marked for this course today",
+        )
+
+    # ── Step 5: Verify course exists & student is enrolled ──────
+    # Check before consuming the nonce so an invalid/unenrolled scan
+    # does not permanently burn a valid QR token.
+    course = await db.subjects.find_one({"_id": course_oid})
+    if not course:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Course referenced in QR token does not exist",
+        )
+    if course.get("students") is not None:
+        enrolled = {s.get("student_id") for s in course.get("students", [])}
+        if student_oid not in enrolled:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Student not enrolled in this subject",
+            )
+
+    # ── Step 6: Replay protection (nonce) ───────────────────────
     # `consume_nonce` is atomic: it returns True only the first time
-    # this nonce is seen.  Consumed AFTER the duplicate check so we
-    # don't burn a valid token unnecessarily.
+    # this nonce is seen.  Consumed AFTER duplicate & enrollment checks
+    # so we don't burn a valid token unnecessarily.
     try:
         await ensure_qr_attendance_indexes()
     except PyMongoError as exc:
@@ -202,21 +244,6 @@ async def validate_qr_and_mark(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="QR code has already been used (replay detected)",
-        )
-
-    # ── Step 6: Verify course exists ────────────────────────────
-    try:
-        course_oid = ObjectId(course_id)
-    except InvalidId:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid course_id in QR token",
-        )
-    course = await db.subjects.find_one({"_id": course_oid})
-    if not course:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Course referenced in QR token does not exist",
         )
 
     # ── Step 7: Persist the attendance record ───────────────────
@@ -234,14 +261,29 @@ async def validate_qr_and_mark(
         record["location"] = location
 
     try:
-        result = await qr_attendance_col.insert_one(record)
+        record["_id"] = ObjectId()
+        await record_marks(
+            db,
+            course_oid,
+            today_str,
+            {student_oid: True},
+            method="signed_qr",
+            qr_receipt=record,
+        )
     except DuplicateKeyError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Attendance already marked for this course today",
         ) from exc
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_409_CONFLICT:
+            await release_nonce(nonce)
+        raise
+    except Exception:
+        await release_nonce(nonce)
+        raise
 
-    record["_id"] = str(result.inserted_id)
+    record["_id"] = str(record["_id"])
 
     logger.info(
         "QR attendance marked — student=%s course=%s date=%s",

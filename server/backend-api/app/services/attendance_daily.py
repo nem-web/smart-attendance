@@ -15,6 +15,8 @@ async def ensure_indexes():
         unique=True,
     )
 
+    await db.attendance.create_index([("subject_id", 1), ("period", 1), ("date", 1)])
+
     # Expire documents 7 days after creation
     await db.attendance_logs.create_index(
         "createdAt",
@@ -30,6 +32,8 @@ async def save_daily_summary(
     present: int,
     absent: int,
     late: int = 0,
+    session=None,
+    database=None,
 ):
     """
     Insert or update a daily attendance summary.
@@ -64,7 +68,10 @@ async def save_daily_summary(
         },
     }
 
-    await db[COLLECTION].update_one(filter_q, update_doc, upsert=True)
+    target = db if database is None else database
+    await target[COLLECTION].update_one(
+        filter_q, update_doc, upsert=True, session=session
+    )
 
 
 async def get_marked_subject_ids(
@@ -118,51 +125,109 @@ async def save_marked_students(
     )
 
 
+def _normalize_date(value: date | str | None) -> date | None:
+    if value is None or isinstance(value, date):
+        return value
+    return date.fromisoformat(value)
+
+
 async def apply_date_range(
-    subject: dict, start: date | None = None, end: date | None = None
+    subject: dict,
+    start: date | str | None = None,
+    end: date | str | None = None,
+    database=None,
 ) -> int:
     """Replace the all-time counters in ``subject["students"]`` with the counters
-    for the days from ``start`` to ``end``. Both days are included.
+    for the days from ``start`` to ``end`` (both inclusive).
 
-    Without dates the all-time counters stay. Returns the number of days in the
-    range with attendance, but without a record of who was marked. These days
-    are older than this record, and they are not counted.
+    Source priority per (student, day):
+      1. Canonical ``db.attendance`` records with ``period == 0``.
+      2. Legacy ``attendance_daily.marked`` arrays (excluding contradictory entries).
+      3. Unexpired ``attendance_logs`` for remaining uncovered days.
+
+    Returns the number of days in ``attendance_daily.daily`` within the range
+    that have no student-level records in any source.
     """
-    if not start and not end:
+    start_d = _normalize_date(start)
+    end_d = _normalize_date(end)
+    if not start_d and not end_d:
         return 0
 
     def in_range(day: str) -> bool:
-        # ISO dates sort in date order
-        return (not start or day >= start.isoformat()) and (
-            not end or day <= end.isoformat()
+        return (not start_d or day >= start_d.isoformat()) and (
+            not end_d or day <= end_d.isoformat()
         )
 
-    doc = await db[COLLECTION].find_one({"subjectId": subject["_id"]}) or {}
-    marked = {
-        day: (set(ids.get("present", [])), set(ids.get("absent", [])))
-        for day, ids in doc.get("marked", {}).items()
-        if in_range(day)
-    }
-    enrolled = {s["student_id"] for s in subject.get("students", [])}
+    target_db = db if database is None else database
+    bounds = {}
+    if start_d:
+        bounds["$gte"] = start_d.isoformat()
+    if end_d:
+        bounds["$lte"] = end_d.isoformat()
 
-    # Days marked before this record existed can still be in the logs. The logs
-    # do not list absent students, so everyone else counts as absent.
-    missing = {day for day in doc.get("daily", {}) if in_range(day)} - set(marked)
-    if missing:
-        logs = db.attendance_logs.find(
-            {"subjectId": subject["_id"], "date": {"$in": sorted(missing)}}
-        )
-        for log in await logs.to_list(length=None):
-            present = {
-                s["studentId"] for s in log.get("students", []) if not s.get("isProxy")
-            }
-            marked[log["date"]] = (present, enrolled - present)
-            missing.discard(log["date"])
+    canonical: dict[tuple, bool] = {}
+    canonical_days: set[str] = set()
+    cursor = target_db.attendance.find(
+        {"subject_id": subject["_id"], "period": 0, "date": bounds},
+        {"student_id": 1, "date": 1, "present": 1},
+    )
+    async for row in cursor:
+        sid = row.get("student_id")
+        day = row.get("date")
+        if sid is not None and day:
+            canonical[(sid, day)] = bool(row.get("present"))
+            canonical_days.add(day)
+
+    doc = await target_db.attendance_daily.find_one({"subjectId": subject["_id"]}) or {}
+    resolved: dict[tuple, bool] = {}
+    marked_days: set[str] = set()
+
+    # 2. Legacy attendance_daily.marked (explicit present/absent arrays per student/day)
+    for day, ids in doc.get("marked", {}).items():
+        if not in_range(day):
+            continue
+        p_set = set(ids.get("present", []))
+        a_set = set(ids.get("absent", []))
+        both = p_set & a_set
+        for sid in p_set - both:
+            resolved[(sid, day)] = True
+        for sid in a_set - both:
+            resolved[(sid, day)] = False
+        marked_days.add(day)
+
+    # 3. Unexpired attendance_logs for any remaining missing (student, day) entries.
+    # Never infer absent status solely because a student is missing from a partial log.
+    log_days: set[str] = set()
+    logs = target_db.attendance_logs.find({"subjectId": subject["_id"], "date": bounds})
+    for log in await logs.to_list(length=None):
+        day = log.get("date")
+        if not day or not in_range(day):
+            continue
+        log_days.add(day)
+        for scan in log.get("students", []):
+            sid = scan.get("studentId")
+            if sid is None or (sid, day) in resolved or (sid, day) in canonical:
+                continue
+            is_present = not (bool(scan.get("isProxy")) or scan.get("present") is False)
+            resolved[(sid, day)] = is_present
+
+    # Canonical records always take precedence per (student, day).
+    resolved.update(canonical)
+
+    covered_days = canonical_days | marked_days | log_days
+    missing = {day for day in doc.get("daily", {}) if in_range(day)} - covered_days
 
     for student in subject.get("students", []):
         sid = student["student_id"]
-        present = sum(sid in ids for ids, _ in marked.values())
-        # A teacher can mark a student present after an absent mark
-        absent = sum(sid in ids and sid not in p for p, ids in marked.values())
+        present = sum(
+            1
+            for (s_id, _), is_present in resolved.items()
+            if s_id == sid and is_present
+        )
+        absent = sum(
+            1
+            for (s_id, _), is_present in resolved.items()
+            if s_id == sid and not is_present
+        )
         student["attendance"] = {"present": present, "absent": absent}
     return len(missing)

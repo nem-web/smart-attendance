@@ -17,7 +17,9 @@ async def test_concurrent_qr_scans_create_only_one_record(db, monkeypatch):
     course_id = str(ObjectId())
     collection = db["qr_attendance"]
 
-    await db.subjects.insert_one({"_id": ObjectId(course_id)})
+    await db.subjects.insert_one(
+        {"_id": ObjectId(course_id), "students": [{"student_id": ObjectId(student_id)}]}
+    )
 
     monkeypatch.setattr(qr_service, "db", db)
     monkeypatch.setattr(qr_service, "qr_attendance_col", collection)
@@ -62,6 +64,7 @@ async def test_concurrent_qr_scans_create_only_one_record(db, monkeypatch):
     conflicts = [result for result in results if isinstance(result, HTTPException)]
 
     assert len(successes) == 1
+    assert await db.attendance.count_documents({}) == 1
     assert qr_service.consume_nonce.await_count == 2
     assert len(conflicts) == 1
     assert conflicts[0].status_code == 409
@@ -114,7 +117,9 @@ async def test_qr_course_id_case_cannot_bypass_duplicate_guard(db, monkeypatch):
     course_id = str(ObjectId())
     collection = db["qr_attendance"]
 
-    await db.subjects.insert_one({"_id": ObjectId(course_id)})
+    await db.subjects.insert_one(
+        {"_id": ObjectId(course_id), "students": [{"student_id": ObjectId(student_id)}]}
+    )
 
     monkeypatch.setattr(qr_service, "db", db)
     monkeypatch.setattr(qr_service, "qr_attendance_col", collection)

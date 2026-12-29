@@ -149,6 +149,18 @@ async def consume_nonce(nonce: str) -> bool:
         return False
 
 
+async def release_nonce(nonce: str) -> None:
+    """Release a reserved nonce when a downstream transaction aborts before commit."""
+    r = await _get_redis()
+    if r is not None:
+        await r.delete(f"qr_nonce:{nonce}")
+        return
+
+    from app.db.mongo import db
+
+    await db.qr_nonces.delete_one({"_id": nonce})
+
+
 async def close_redis():
     """Gracefully close the Redis connection pool (call on shutdown)."""
     global _redis_client
