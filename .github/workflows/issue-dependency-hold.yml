@@ -2,7 +2,7 @@ name: Sync issue dependency holds
 
 on:
   issues:
-    types: [opened, edited, closed, reopened, unlabeled]
+    types: [opened, edited, closed, reopened, labeled, unlabeled]
 
 permissions:
   issues: write
@@ -33,10 +33,10 @@ jobs:
             function dependencyNumbers(issue) {
               const body = issue.body || '';
               const marker =
-                /<!--\\s*dependency-issues:\\s*([\\d,\\s]+)\\s*-->/i.exec(body);
+                /<!--\s*dependency-issues:\s*([\d,\s]+)\s*-->/i.exec(body);
               if (!marker) return [];
 
-              return [...marker[1].matchAll(/\\d+/g)]
+              return [...marker[1].matchAll(/\d+/g)]
                 .map(match => Number(match[0]))
                 .filter(number => number !== issue.number);
             }
