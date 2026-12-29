@@ -49,6 +49,7 @@ export default function ManageSchedule() {
   const [exams, setExams] = useState([]);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [isRefreshingImport, setIsRefreshingImport] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const yearScrollRef = useRef(null);
   const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const months = [
@@ -225,6 +226,7 @@ export default function ManageSchedule() {
       })),
     );
     setScheduleData(flatData);
+    setHasUnsavedChanges(false);
   };
   const preparePayload = () => {
     const fullDayMap = {
@@ -265,28 +267,35 @@ export default function ManageSchedule() {
     };
   };
 
-  const refreshAfterImport = async () => {
+  const handleOpenImport = () => {
+    if (
+      hasUnsavedChanges &&
+      !window.confirm(
+        t(
+          "manage_schedule.unsaved_import_warning",
+          "You have unsaved class changes. Importing a timetable may overwrite them. Continue without saving?",
+        ),
+      )
+    ) {
+      return;
+    }
+    setImportModalOpen(true);
+  };
+
+  const refreshAfterImport = async (importResult) => {
+    const importedTimetableCount = importResult?.imported?.timetable;
+    const shouldRefreshTimetable =
+      importedTimetableCount === undefined || importedTimetableCount > 0;
+
     setIsRefreshingImport(true);
     try {
-      const [settingsResult, holidaysResult, examsResult] =
-        await Promise.allSettled([getSettings(), getHolidays(), getExams()]);
-
-      if (settingsResult.status === "fulfilled") {
-        const freshSchedule = settingsResult.value.schedule || {
-          timetable: [],
-          recurring: null,
-          holidays: [],
-          exams: [],
-          meta: {},
-        };
-        loadSchedule(freshSchedule);
-        setScheduleEnvelope(freshSchedule);
-      } else {
-        console.warn(
-          "Failed to refresh schedule after import",
-          settingsResult.reason,
-        );
+      const requests = [getHolidays(), getExams()];
+      if (shouldRefreshTimetable) {
+        requests.push(getSettings());
       }
+
+      const [holidaysResult, examsResult, settingsResult] =
+        await Promise.allSettled(requests);
 
       if (holidaysResult.status === "fulfilled") {
         setHolidays(holidaysResult.value.holidays || []);
@@ -305,6 +314,26 @@ export default function ManageSchedule() {
           examsResult.reason,
         );
       }
+
+      if (shouldRefreshTimetable && settingsResult?.status === "fulfilled") {
+        const freshSchedule = settingsResult.value.schedule || {
+          timetable: [],
+          recurring: null,
+          holidays: [],
+          exams: [],
+          meta: {},
+        };
+        loadSchedule(freshSchedule);
+        setScheduleEnvelope(freshSchedule);
+      } else if (
+        shouldRefreshTimetable &&
+        settingsResult?.status === "rejected"
+      ) {
+        console.warn(
+          "Failed to refresh schedule after import",
+          settingsResult.reason,
+        );
+      }
     } finally {
       setIsRefreshingImport(false);
     }
@@ -317,6 +346,7 @@ export default function ManageSchedule() {
       await updateSettings({
         schedule: schedulePayload,
       });
+      setHasUnsavedChanges(false);
 
       alert(t("manage_schedule.save_success", "Schedule saved successfully"));
     } catch (err) {
@@ -341,6 +371,7 @@ export default function ManageSchedule() {
       status: "Pending",
     };
     setScheduleData([...scheduleData, newClass]);
+    setHasUnsavedChanges(true);
   };
   const handleDeleteClass = (id) => {
     if (
@@ -352,6 +383,7 @@ export default function ManageSchedule() {
       )
     ) {
       setScheduleData((prev) => prev.filter((item) => item.id !== id));
+      setHasUnsavedChanges(true);
     }
   };
   const openEditModal = (cls) => {
@@ -362,6 +394,7 @@ export default function ManageSchedule() {
     setScheduleData((prev) =>
       prev.map((item) => (item.id === currentClass.id ? currentClass : item)),
     );
+    setHasUnsavedChanges(true);
     setIsEditModalOpen(false);
     setCurrentClass(null);
   };
@@ -428,6 +461,7 @@ export default function ManageSchedule() {
     });
 
     setScheduleData([...filteredSchedule, ...newClasses]);
+    setHasUnsavedChanges(true);
     setShowTemplates(false);
     alert(
       t(
@@ -670,7 +704,7 @@ export default function ManageSchedule() {
           </div>
           <div className="flex items-center gap-3">
             <button
-              onClick={() => setImportModalOpen(true)}
+              onClick={handleOpenImport}
               className="flex items-center gap-2 px-4 py-2.5 bg-[var(--bg-card)] border border-[var(--border-color)] hover:bg-[var(--bg-secondary)] text-[var(--text-main)] rounded-xl font-semibold shadow-sm transition active:scale-95"
             >
               <Upload size={18} />
