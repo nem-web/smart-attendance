@@ -126,7 +126,10 @@ test('PR issue sync skips missing references and continues syncing valid issues'
         },
         update: async (params) => updatedBodies.push(params.body),
         addLabels: async (params) => appliedLabels.push(...params.labels),
-        addAssignees: async (params) => appliedAssignees.push(...params.assignees),
+        addAssignees: async (params) => {
+          appliedAssignees.push(...params.assignees);
+          return { data: { assignees: params.assignees.map(login => ({ login })) } };
+        },
       },
     },
   };
@@ -144,7 +147,7 @@ test('PR issue sync skips missing references and continues syncing valid issues'
     { github, context, core: { warning: (message) => warnings.push(message) } },
   );
 
-  assert.deepEqual(requestedIssues, [404, 42, 10]);
+  assert.deepEqual(requestedIssues, [10, 404, 42]);
   assert.deepEqual(warnings, ['Referenced issue #404 was not found; skipping it.']);
   assert.equal(updatedBodies.length, 1);
   assert.match(updatedBodies[0], /Valid issue/);
