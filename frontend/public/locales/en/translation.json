@@ -583,7 +583,11 @@
       "class_attendance": "Class attendance",
       "students_count": "students",
       "sections": "sections",
-      "more_than_last_month": "1 more than last month"
+      "more_than_last_month": "1 more than last month",
+      "loading": "Loading analytics...",
+      "error_title": "Failed to load analytics",
+      "error_message": "Something went wrong. Please try again.",
+      "retry": "Retry"
     },
     "chart": {
       "trend_title": "Attendance trend",
