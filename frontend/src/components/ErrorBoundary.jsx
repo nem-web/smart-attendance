@@ -13,6 +13,13 @@ class ErrorBoundary extends Component {
     return { hasError: true };
   }
 
+  componentDidUpdate(prevProps, prevState) {
+    // A newly failing destination should show its own fallback, not retry immediately.
+    if (prevState.hasError && this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
   componentDidCatch(error) {
     reportClientError(error, { source: "react.error_boundary" });
   }
@@ -60,6 +67,7 @@ class ErrorBoundary extends Component {
 ErrorBoundary.propTypes = {
   children: PropTypes.node.isRequired,
   fallback: PropTypes.node,
+  resetKey: PropTypes.string,
 };
 
 export default ErrorBoundary;
