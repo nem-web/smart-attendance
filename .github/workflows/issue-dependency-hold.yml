@@ -2,7 +2,7 @@ name: Sync issue dependency holds
 
 on:
   issues:
-    types: [opened, edited, closed, reopened]
+    types: [opened, edited, closed, reopened, unlabeled]
 
 permissions:
   issues: write
@@ -28,22 +28,16 @@ jobs:
                   ?.toLowerCase() === name.toLowerCase()
               );
 
-            // Dependencies must be listed as issue references under a
-            // "## Dependencies" heading. References elsewhere are ignored.
+            // Add an invisible machine-readable marker to each dependent issue:
+            // <!-- dependency-issues: 123, 456 -->
             function dependencyNumbers(issue) {
               const body = issue.body || '';
-              const heading = /^##\s+Dependencies\s*$/im.exec(body);
-              if (!heading) return [];
+              const marker =
+                /<!--\\s*dependency-issues:\\s*([\\d,\\s]+)\\s*-->/i.exec(body);
+              if (!marker) return [];
 
-              const start = heading.index + heading[0].length;
-              const remainder = body.slice(start);
-              const nextHeading = /^##\s+/m.exec(remainder);
-              const section = nextHeading
-                ? remainder.slice(0, nextHeading.index)
-                : remainder;
-
-              return [...section.matchAll(/(?:^|[^\w])#(\d+)\b/g)]
-                .map(match => Number(match[1]))
+              return [...marker[1].matchAll(/\\d+/g)]
+                .map(match => Number(match[0]))
                 .filter(number => number !== issue.number);
             }
 
