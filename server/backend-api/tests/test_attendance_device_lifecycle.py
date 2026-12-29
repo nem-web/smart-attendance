@@ -114,7 +114,9 @@ async def test_enroll_one_active_device_and_status_is_sanitized():
     user = _user(db)
     status = await enroll_or_replace(db, user, _verification())
     assert status["has_active_device"] is True
-    assert status["credential_fingerprint"] == credential_id_hash(b"credential-one")[:12]
+    assert (
+        status["credential_fingerprint"] == credential_id_hash(b"credential-one")[:12]
+    )
     assert "credential-one" not in str(status)
     assert "public-key" not in str(status)
     audit = list(db._db.attendance_device_audit.find())
