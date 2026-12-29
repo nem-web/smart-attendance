@@ -58,6 +58,15 @@ test('issue claims workflow assigns a valid /assign request', async () => {
 
   assert.deepEqual(assignments, ['contributor']);
   assert.deepEqual(comments, ['@contributor you have been automatically assigned. Thank you for your interest! 🚀']);
+
+  context.payload.comment.body = 'I have a question about this issue.';
+  await vm.runInNewContext(
+    `(async () => { ${readWorkflowScript('.github/workflows/issue-claims.yml')} })()`,
+    { github, context },
+  );
+
+  assert.deepEqual(assignments, ['contributor']);
+  assert.deepEqual(comments, ['@contributor you have been automatically assigned. Thank you for your interest! 🚀']);
 });
 
 test('merged PR workflow is limited to merged close events and posts thanks', async () => {
@@ -68,10 +77,17 @@ test('merged PR workflow is limited to merged close events and posts thanks', as
   const comments = [];
   const github = {
     graphql: async () => ({
-      repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } },
+      repository: {
+        pullRequest: {
+          closingIssuesReferences: {
+            nodes: [{ number: 13, repository: { nameWithOwner: 'example/project' } }],
+          },
+        },
+      },
     }),
     rest: {
       issues: {
+        get: async () => { throw new Error('mock issue-close failure'); },
         createComment: async (params) => comments.push(params),
       },
     },
@@ -90,6 +106,7 @@ test('merged PR workflow is limited to merged close events and posts thanks', as
   assert.equal(comments.length, 1);
   assert.equal(comments[0].issue_number, 12);
   assert.match(comments[0].body, /@contributor/);
+  assert.match(comments[0].body, /Merged!/);
 });
 
 test('PR issue sync skips missing references and continues syncing valid issues', async () => {
