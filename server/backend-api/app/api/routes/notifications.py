@@ -2,7 +2,7 @@
 API routes for email notifications.
 """
 
-from fastapi import APIRouter, BackgroundTasks, HTTPException, Depends, Query
+from fastapi import APIRouter, HTTPException, Depends, Query
 import logging
 
 from ...schemas.notifications import (
@@ -102,7 +102,6 @@ async def send_low_attendance_warnings(
 @router.post("/assignment", response_model=BulkEmailResponse)
 async def send_assignment_reminders(
     payload: SendAssignmentReminderRequest,
-    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
 ):
     """
@@ -118,6 +117,8 @@ async def send_assignment_reminders(
     teacher_id = str(current_user["id"])
     teacher_name = payload.teacher_name or current_user.get("name", "Your Teacher")
 
+    push_service.dispatch(payload.student_emails, "assignment")
+
     # Send reminders
     result = await NotificationService.send_assignment_reminders(
         student_emails=payload.student_emails,
@@ -128,17 +129,12 @@ async def send_assignment_reminders(
         teacher_id=teacher_id,
     )
 
-    background_tasks.add_task(
-        push_service.notify_students, payload.student_emails, "assignment"
-    )
-
     return BulkEmailResponse(**result)
 
 
 @router.post("/exam", response_model=BulkEmailResponse)
 async def send_exam_alerts(
     payload: SendExamAlertRequest,
-    background_tasks: BackgroundTasks,
     current_user: dict = Depends(get_current_user),
 ):
     """
@@ -153,6 +149,8 @@ async def send_exam_alerts(
 
     teacher_id = str(current_user["id"])
 
+    push_service.dispatch(payload.student_emails, "exam")
+
     # Send alerts
     result = await NotificationService.send_exam_alerts(
         student_emails=payload.student_emails,
@@ -162,10 +160,6 @@ async def send_exam_alerts(
         time=payload.time,
         venue=payload.venue,
         teacher_id=teacher_id,
-    )
-
-    background_tasks.add_task(
-        push_service.notify_students, payload.student_emails, "exam"
     )
 
     return BulkEmailResponse(**result)

@@ -20,6 +20,9 @@ from ..db.mongo import db
 
 logger = logging.getLogger(__name__)
 
+# Push runs in progress. asyncio itself keeps only weak references to tasks.
+running_tasks: set = set()
+
 # The server posts to whatever endpoint it stores, so only the browser vendors'
 # push services are accepted.
 PUSH_HOSTS = ("fcm.googleapis.com",)
@@ -134,6 +137,13 @@ async def _deliver(subscription: dict, data: str) -> None:
     except Exception as error:
         # The message can hold the endpoint, so only the type is logged
         logger.warning("Push delivery failed: %s", type(error).__name__)
+
+
+def dispatch(emails: List[str], kind: str) -> None:
+    """Start a push run now, so it does not wait for the emails."""
+    task = asyncio.create_task(notify_students(emails, kind))
+    running_tasks.add(task)
+    task.add_done_callback(running_tasks.discard)
 
 
 async def notify_students(emails: List[str], kind: str) -> None:

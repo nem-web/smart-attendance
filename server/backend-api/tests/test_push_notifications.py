@@ -48,6 +48,7 @@ async def send_assignment(client, header):
         },
     )
     assert response.status_code == 200
+    await asyncio.gather(*push_service.running_tasks)
 
 
 @pytest.mark.asyncio
@@ -196,6 +197,32 @@ async def test_reminder_pushes_without_personal_data(
     assert sent["subscription_info"] == SUBSCRIPTION
     assert sent["timeout"] == push_service.PUSH_TIMEOUT_SECONDS
     assert json.loads(sent["data"]) == push_service.MESSAGES["assignment"]
+
+
+@pytest.mark.asyncio
+async def test_push_does_not_wait_for_email(
+    client, student, teacher_token_header, mock_all_emails
+):
+    _, header = student
+    await client.post(URL, headers=header, json=SUBSCRIPTION)
+    loop = asyncio.get_running_loop()
+    pushed = asyncio.Event()
+    emailed = []
+
+    async def slow_email(*args, **kwargs):
+        # Finishes only if the push went out while this email was pending
+        await asyncio.wait_for(pushed.wait(), timeout=5)
+        emailed.append(True)
+
+    mock_all_emails.side_effect = slow_email
+    with patch.object(
+        push_service,
+        "webpush",
+        side_effect=lambda **kwargs: loop.call_soon_threadsafe(pushed.set),
+    ):
+        await send_assignment(client, teacher_token_header(str(ObjectId())))
+
+    assert emailed == [True]
 
 
 @pytest.mark.asyncio
