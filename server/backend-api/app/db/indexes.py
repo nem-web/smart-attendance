@@ -1,8 +1,37 @@
 import logging
+
 from motor.motor_asyncio import AsyncIOMotorDatabase
 from pymongo import ASCENDING
 
 logger = logging.getLogger("app.db.indexes")
+
+
+async def _create_attendance_device_indexes(db: AsyncIOMotorDatabase):
+    """Exclusivity indexes for issue #638.  Failure here must be loud:
+    without them the one-active/one-owner invariant is not enforced,
+    so startup must not silently continue."""
+    await db.attendance_device_credentials.create_index(
+        [("credential_id_hash", ASCENDING)], unique=True
+    )
+    await db.attendance_device_credentials.create_index(
+        [("user_id", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"status": "active"},
+        name="one_active_attendance_device_per_user",
+    )
+    await db.attendance_device_credentials.create_index(
+        [("user_id", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"status": "pending"},
+        name="one_pending_attendance_device_per_user",
+    )
+    await db.attendance_device_credentials.create_index(
+        [("user_id", ASCENDING), ("status", ASCENDING)]
+    )
+    await db.attendance_device_audit.create_index(
+        [("user_id", ASCENDING), ("created_at", ASCENDING)]
+    )
+    logger.info("Created indexes for attendance-device collections.")
 
 
 async def create_indexes(db: AsyncIOMotorDatabase):
@@ -11,6 +40,8 @@ async def create_indexes(db: AsyncIOMotorDatabase):
     Arguments:
         db: The MongoDB database instance (AsyncIOMotorDatabase).
     """
+    # Security-critical exclusivity indexes first; propagate failures.
+    await _create_attendance_device_indexes(db)
     try:
         # Users Collection
         await db.users.create_index([("email", ASCENDING)], unique=True)
@@ -39,32 +70,6 @@ async def create_indexes(db: AsyncIOMotorDatabase):
             [("expires_at", ASCENDING)], expireAfterSeconds=0
         )
         logger.info("Created indexes for refresh_tokens collection.")
-
-        # Attendance-device registry (issue #638). These unique/partial
-        # indexes are the concurrency guard for exclusivity: one owner
-        # per credential, one active and one pending claim per student.
-        await db.attendance_device_credentials.create_index(
-            [("credential_id_hash", ASCENDING)], unique=True
-        )
-        await db.attendance_device_credentials.create_index(
-            [("user_id", ASCENDING)],
-            unique=True,
-            partialFilterExpression={"status": "active"},
-            name="one_active_attendance_device_per_user",
-        )
-        await db.attendance_device_credentials.create_index(
-            [("user_id", ASCENDING)],
-            unique=True,
-            partialFilterExpression={"status": "pending"},
-            name="one_pending_attendance_device_per_user",
-        )
-        await db.attendance_device_credentials.create_index(
-            [("user_id", ASCENDING), ("status", ASCENDING)]
-        )
-        await db.attendance_device_audit.create_index(
-            [("user_id", ASCENDING), ("created_at", ASCENDING)]
-        )
-        logger.info("Created indexes for attendance-device collections.")
 
         logger.info("All database indexes created successfully.")
     except Exception as e:
