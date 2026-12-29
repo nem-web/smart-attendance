@@ -27,7 +27,8 @@ jobs:
             const author = context.payload.pull_request.user;
             if (
               ['opened', 'edited', 'reopened'].includes(context.payload.action) &&
-              author?.type !== 'Bot'
+              author &&
+              author.type !== 'Bot'
             ) {
               try {
                 const { data: prIssue } = await github.rest.issues.get({
