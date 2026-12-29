@@ -204,6 +204,14 @@ class HolidayImportSelection(BaseModel):
 
     date: datetime.date
     name: str = Field(..., min_length=1, max_length=100)
+    overwrite: bool = Field(
+        default=False,
+        description="Explicit per-date approval to replace an existing holiday",
+    )
+    expected_existing_name: Optional[str] = Field(
+        default=None,
+        description="Existing holiday name reviewed during preview; prevents replacing changed entries",
+    )
 
 
 class HolidayCalendarImportRequest(BaseModel):
@@ -215,10 +223,6 @@ class HolidayCalendarImportRequest(BaseModel):
     timezone: str = "UTC"
     provider: str = "nager_date"
     holidays: List[HolidayImportSelection] = Field(default_factory=list)
-    overwrite_existing: bool = Field(
-        default=False,
-        description="If true, replace existing manual/imported entries on matching dates",
-    )
 
     @field_validator("country_code")
     @classmethod

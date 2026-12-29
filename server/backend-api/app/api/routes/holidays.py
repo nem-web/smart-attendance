@@ -21,6 +21,7 @@ import datetime
 
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, status
+from pymongo.errors import DuplicateKeyError
 
 from app.api.deps import get_current_teacher
 from app.db.mongo import db
@@ -232,9 +233,6 @@ async def import_calendar_holidays(
     teacher_oid = current["teacher"]["_id"]
     effective_region = (payload.region or payload.country_code).upper()
 
-    existing_docs = await db.holidays.find({"teacher_id": teacher_oid}).to_list(length=None)
-    existing_by_date = {d["date"]: d for d in existing_docs if "date" in d}
-
     imported_count = 0
     skipped_count = 0
     overwritten_count = 0
@@ -253,35 +251,29 @@ async def import_calendar_holidays(
             skipped_count += 1
             continue
 
-        existing = existing_by_date.get(date_str)
-        if existing is not None:
-            if not payload.overwrite_existing:
-                skipped_count += 1
-                continue
+        if item.overwrite:
+            match_filter: dict = {"teacher_id": teacher_oid, "date": date_str}
+            if item.expected_existing_name is not None:
+                match_filter["name"] = item.expected_existing_name
 
-            await db.holidays.update_one(
-                {"_id": existing["_id"], "teacher_id": teacher_oid},
-                {
-                    "$set": {
-                        "name": clean_name,
-                        "source": "imported",
-                        "provider": payload.provider,
-                        "region": effective_region,
-                        "academic_year": payload.academic_year,
-                    }
-                },
-            )
-            updated_doc = {
-                **existing,
+            update_fields = {
                 "name": clean_name,
                 "source": "imported",
                 "provider": payload.provider,
                 "region": effective_region,
                 "academic_year": payload.academic_year,
             }
-            existing_by_date[date_str] = updated_doc
-            persisted.append(_doc_to_response(updated_doc))
-            overwritten_count += 1
+            result = await db.holidays.update_one(match_filter, {"$set": update_fields})
+            if result.matched_count == 1:
+                updated_doc = await db.holidays.find_one(
+                    {"teacher_id": teacher_oid, "date": date_str}
+                )
+                if updated_doc is not None:
+                    persisted.append(_doc_to_response(updated_doc))
+                overwritten_count += 1
+            else:
+                # Entry changed or disappeared since preview — do not silently overwrite.
+                skipped_count += 1
             continue
 
         new_doc = {
@@ -293,11 +285,22 @@ async def import_calendar_holidays(
             "region": effective_region,
             "academic_year": payload.academic_year,
         }
-        result = await db.holidays.insert_one(new_doc)
-        new_doc["_id"] = result.inserted_id
-        existing_by_date[date_str] = new_doc
-        persisted.append(_doc_to_response(new_doc))
-        imported_count += 1
+        try:
+            result = await db.holidays.update_one(
+                {"teacher_id": teacher_oid, "date": date_str},
+                {"$setOnInsert": new_doc},
+                upsert=True,
+            )
+        except DuplicateKeyError:
+            skipped_count += 1
+            continue
+
+        if result.upserted_id is not None:
+            new_doc["_id"] = result.upserted_id
+            persisted.append(_doc_to_response(new_doc))
+            imported_count += 1
+        else:
+            skipped_count += 1
 
     return HolidayCalendarImportResponse(
         imported_count=imported_count,

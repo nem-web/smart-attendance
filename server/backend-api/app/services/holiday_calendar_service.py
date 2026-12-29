@@ -85,13 +85,18 @@ def normalize_provider_date(raw_value: Any, tz_name: str = "UTC") -> datetime.da
 
 
 def _matches_region(entry: Mapping[str, Any], region: Optional[str]) -> bool:
-    """Return True if a provider entry applies nationally or to the given region."""
-    if not region:
-        return True
+    """Return True if a provider entry applies nationally or to the given region.
+
+    When no subdivision `region` is specified, only nationwide holidays (where
+    `counties` is null/empty) are included so unrelated state/regional holidays
+    are not selected by default.
+    """
     counties = entry.get("counties")
     if not counties:
-        # National / nationwide holiday applies to every region.
+        # National / nationwide holiday applies regardless of region selection.
         return True
+    if not region:
+        return False
     target = region.strip().upper()
     return any(str(c).strip().upper() == target for c in counties)
 

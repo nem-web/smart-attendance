@@ -86,12 +86,12 @@ export default function HolidaysModal({ isOpen, onClose }) {
   const fetchCalendarConfig = useCallback(async () => {
     try {
       const cfg = await getHolidayCalendarConfig();
-      if (cfg) {
+      if (cfg && cfg.enabled) {
         if (cfg.country_code) setCountryCode(cfg.country_code);
         setRegionCode(cfg.region ?? "");
         if (cfg.academic_year) setAcademicYear(cfg.academic_year);
         if (cfg.timezone) setTimezone(cfg.timezone);
-        setCalendarEnabled(Boolean(cfg.enabled));
+        setCalendarEnabled(true);
       }
     } catch {
       // Non-fatal: manual holiday management stays available.
@@ -139,6 +139,8 @@ export default function HolidaysModal({ isOpen, onClose }) {
       );
       setNewDate("");
       setNewName("");
+      setPreviewResult(null);
+      setSelectedDates(new Set());
       nameInputRef.current?.focus();
     } catch (err) {
       const msg =
@@ -157,6 +159,8 @@ export default function HolidaysModal({ isOpen, onClose }) {
     try {
       await deleteHoliday(id);
       setHolidays((prev) => prev.filter((h) => h.id !== id));
+      setPreviewResult(null);
+      setSelectedDates(new Set());
     } catch (err) {
       const msg =
         err.response?.data?.detail ??
@@ -181,7 +185,9 @@ export default function HolidaysModal({ isOpen, onClose }) {
         timezone: timezone.trim() || "UTC",
         enabled: calendarEnabled,
       };
-      await saveHolidayCalendarConfig(payload);
+      if (calendarEnabled) {
+        await saveHolidayCalendarConfig(payload);
+      }
       const res = await previewHolidayCalendar(payload);
       setPreviewResult(res);
       const defaults = new Set(
@@ -216,16 +222,19 @@ export default function HolidaysModal({ isOpen, onClose }) {
     if (!previewResult || selectedDates.size === 0) return;
     const chosen = (previewResult.candidates ?? [])
       .filter((c) => selectedDates.has(c.date) && c.status !== "duplicate_provider")
-      .map((c) => ({ date: c.date, name: c.name }));
+      .map((c) => ({
+        date: c.date,
+        name: c.name,
+        overwrite: c.status === "override_conflict",
+        expected_existing_name:
+          c.status === "override_conflict" ? c.existing_name ?? null : null,
+      }));
     if (chosen.length === 0) return;
 
     setImporting(true);
     setCalendarError("");
     setCalendarNotice("");
     try {
-      const hasConflictSelected = (previewResult.candidates ?? []).some(
-        (c) => selectedDates.has(c.date) && c.status === "override_conflict"
-      );
       const res = await importHolidayCalendar({
         country_code: previewResult.country_code,
         region: previewResult.region ?? null,
@@ -233,7 +242,6 @@ export default function HolidaysModal({ isOpen, onClose }) {
         timezone: previewResult.timezone,
         provider: previewResult.provider,
         holidays: chosen,
-        overwrite_existing: hasConflictSelected,
       });
       setCalendarNotice(
         t("manage_schedule.holidays_import_summary", {
