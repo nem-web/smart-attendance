@@ -216,3 +216,87 @@ def test_protected_root_still_works_with_valid_api_key():
     resp = client.get("/", headers={"X-API-KEY": settings.API_KEY})
     assert resp.status_code == 200
     assert resp.json()["status"] == "running"
+
+
+@pytest.fixture
+def cors_client(monkeypatch):
+    from app.core.config import Settings
+
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://studentcheck.vercel.app,http://localhost:5173",
+    )
+
+    cors_settings = Settings(_env_file=None)
+    monkeypatch.setattr(main_module, "settings", cors_settings)
+
+    return TestClient(main_module.create_app())
+
+
+def test_comma_separated_cors_origins(monkeypatch):
+    from app.core.config import Settings
+
+    monkeypatch.setenv(
+        "CORS_ORIGINS",
+        "https://studentcheck.vercel.app, http://localhost:5173",
+    )
+
+    assert Settings(_env_file=None).cors_origins_list == [
+        "https://studentcheck.vercel.app",
+        "http://localhost:5173",
+    ]
+
+
+def test_not_ready_response_includes_cors_header(cors_client):
+    origin = "https://studentcheck.vercel.app"
+
+    response = cors_client.get(
+        "/health/ready",
+        headers={"Origin": origin},
+    )
+
+    assert response.status_code == 503
+    assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_cors_preflight_allows_frontend(cors_client):
+    origin = "https://studentcheck.vercel.app"
+
+    response = cors_client.options(
+        "/health/ready",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "GET",
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin
+
+
+def test_cors_rejects_unapproved_origin(cors_client):
+    response = cors_client.get(
+        "/health/ready",
+        headers={"Origin": "https://untrusted.example"},
+    )
+
+    assert "access-control-allow-origin" not in response.headers
+
+
+def test_ready_response_includes_cors_header(cors_client):
+    origin = "https://studentcheck.vercel.app"
+
+    readiness_state.mark_warming_up()
+    readiness_state.mark_ready(
+        load_ms=10.0,
+        warmup_ms=5.0,
+        total_ms=15.0,
+    )
+
+    response = cors_client.get(
+        "/health/ready",
+        headers={"Origin": origin},
+    )
+
+    assert response.status_code == 200
+    assert response.headers["access-control-allow-origin"] == origin

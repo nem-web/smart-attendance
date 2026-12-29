@@ -58,8 +58,12 @@ class Settings(BaseSettings):
         if isinstance(self.CORS_ORIGINS, str):
             try:
                 return json.loads(self.CORS_ORIGINS)
-            except Exception:
-                return [self.CORS_ORIGINS]
+            except json.JSONDecodeError:
+                return [
+                    origin.strip()
+                    for origin in self.CORS_ORIGINS.split(",")
+                    if origin.strip()
+                ]
         return self.CORS_ORIGINS
 
 
