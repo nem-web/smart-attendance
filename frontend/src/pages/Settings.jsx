@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useRef } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import {
   Info,
   Sliders,
@@ -17,7 +17,6 @@ import {
   Shield,
   Trash2,
   Share2,
-  Sparkles,
   TreePine,
 } from "lucide-react";
 import SettingsSidebar from "../components/SettingsSidebar";
@@ -31,6 +30,7 @@ import {
   sendLowAttendanceNotice,
 } from "../api/settings";
 import { logout as apiLogout } from "../api/auth";
+import { updateOfflineSession } from "../utils/offlineStorage";
 import AddSubjectModal from "../components/AddSubjectModal";
 import { useTranslation } from "react-i18next";
 import toast from "react-hot-toast";
@@ -195,6 +195,7 @@ export default function Settings() {
       localStorage.removeItem("token");
       localStorage.removeItem("user");
       localStorage.removeItem("refresh_token");
+      updateOfflineSession();
       setShowLogoutConfirm(false);
       toast.success(t('settings.logout_success'));
       navigate("/login");
@@ -1056,13 +1057,9 @@ export default function Settings() {
                       {t('settings.credits.subtitle')}
                     </p>
                   </div>
-                  <div className="flex gap-2">
-                    <button className="px-4 py-2 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-lg text-sm font-medium hover:bg-[var(--primary-hover)] flex items-center gap-2 shadow-sm transition cursor-pointer">
-                      <Sparkles size={16} /> {t('settings.credits.send_thanks')}
-                    </button>
-                  </div>
                 </div>
 
+                <Link to="/contributors" className="inline-block mb-4 font-semibold text-[var(--primary)] underline">WOCS · {t("nav.contributors")}</Link>
                 {loadingContributors ? (
                   <div className="flex justify-center py-12">
                     <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-[var(--primary)]"></div>

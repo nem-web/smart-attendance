@@ -1,5 +1,11 @@
 
 // frontend/src/utils/notificationService.js
+import {
+  deletePushSubscription,
+  getPushPublicKey,
+  savePushSubscription,
+} from "../api/notifications";
+import { getBrowserPushSubscription, isPushSupported } from "./pushSubscription";
 
 /**
  * Requests notification permission from the browser.
@@ -68,6 +74,69 @@ export async function showSystemNotification(title, options = {}) {
     // Fallback if no SW support
     console.warn("No Service Worker found, falling back to standard Notification");
     new Notification(title, options);
+  }
+}
+
+// The worker registers shortly after the first page load, so wait a moment
+const waitForRegistration = () =>
+  Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise((resolve) => setTimeout(resolve, 5000)),
+  ]);
+
+const decodeKey = (key) =>
+  Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (char) =>
+    char.charCodeAt(0),
+  );
+
+/**
+ * State of server push for the opt-in control:
+ * "on", "off", "denied", "unsupported" or "unavailable" (server not set up).
+ */
+export async function loadPush() {
+  if (!isPushSupported()) return { state: "unsupported" };
+  if (Notification.permission === "denied") return { state: "denied" };
+
+  try {
+    const registration = await waitForRegistration();
+    if (!registration?.pushManager) return { state: "unsupported" };
+    if (await registration.pushManager.getSubscription()) {
+      return { state: "on" };
+    }
+    // Fetched before the click: Safari only subscribes right after one
+    return { state: "off", publicKey: await getPushPublicKey() };
+  } catch (error) {
+    console.error("Failed to load push state:", error);
+    return { state: "unavailable" };
+  }
+}
+
+export async function enablePush(publicKey) {
+  if (!(await requestNotificationPermission())) return;
+
+  const registration = await navigator.serviceWorker.ready;
+  const subscription = await registration.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: decodeKey(publicKey),
+  });
+
+  try {
+    await savePushSubscription(subscription.toJSON());
+  } catch (error) {
+    await subscription.unsubscribe();
+    throw error;
+  }
+}
+
+export async function disablePush() {
+  const subscription = await getBrowserPushSubscription();
+  if (!subscription) return;
+
+  try {
+    await deletePushSubscription(subscription.endpoint);
+  } finally {
+    // Stops the pushes even if the server could not be reached
+    await subscription.unsubscribe();
   }
 }
 

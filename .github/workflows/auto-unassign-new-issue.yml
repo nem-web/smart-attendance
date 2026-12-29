@@ -1,0 +1,222 @@
+name: Prevent Multiple Active Issue Assignments
+
+on:
+  issues:
+    types: [assigned, labeled]
+
+permissions:
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: assignment-guard-${{ github.event.assignee.login || github.event.issue.number }}
+  queue: max
+
+jobs:
+  check:
+    name: Check Previous Assignments and Hold Status
+    if: >-
+      github.event.issue.pull_request == null &&
+      (
+        (
+          github.event.action == 'assigned' &&
+          github.event.assignee != null &&
+          github.event.assignee.type != 'Bot'
+        ) ||
+        (
+          github.event.action == 'labeled' &&
+          github.event.label.name == 'on-hold'
+        )
+      )
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Remove assignments from on-hold issues or enforce assignment limit
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const currentIssue = context.payload.issue.number;
+            const action = context.payload.action;
+            const issue = context.payload.issue;
+            const login = context.payload.assignee?.login;
+
+            const hasOnHoldLabel = (item) =>
+              (item.labels || []).some(label =>
+                (typeof label === 'string' ? label : label.name)
+                  ?.toLowerCase() === 'on-hold'
+              );
+
+            // Remove assignees if an issue has been placed on hold.
+            if (hasOnHoldLabel(issue)) {
+              const assignees = issue.assignees || [];
+              const logins = assignees.map(assignee => assignee.login);
+
+              if (logins.length > 0) {
+                await github.rest.issues.removeAssignees({
+                  owner,
+                  repo,
+                  issue_number: currentIssue,
+                  assignees: logins
+                });
+
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: currentIssue,
+                  body:
+                    'This issue is on hold until its dependencies are complete. ' +
+                    'Current assignees were removed; contributors can claim it after the hold is cleared.'
+                });
+              }
+
+              core.info(`Removed assignments from on-hold issue #${currentIssue}.`);
+              return;
+            }
+
+            // The remaining checks apply to a direct assignment event.
+            if (action !== 'assigned' || !login) {
+              core.info('No assignment event to check.');
+              return;
+            }
+
+            core.info(`Checking assignments for @${login}`);
+            core.info(`New assignment: #${currentIssue}`);
+
+            const assignedIssues = await github.paginate(
+              github.rest.issues.listForRepo,
+              {
+                owner,
+                repo,
+                assignee: login,
+                state: 'open',
+                per_page: 100
+              }
+            );
+
+            async function hasOpenPR(issueNumber) {
+              const result = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    issue(number: $number) {
+                      timelineItems(
+                        first: 100,
+                        itemTypes: [CROSS_REFERENCED_EVENT]
+                      ) {
+                        nodes {
+                          ... on CrossReferencedEvent {
+                            source {
+                              __typename
+                              ... on PullRequest {
+                                state
+                                author { login }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              `, {
+                owner,
+                repo,
+                number: issueNumber
+              });
+
+              const nodes =
+                result.repository.issue.timelineItems.nodes || [];
+
+              return nodes.some(item =>
+                item.source?.__typename === 'PullRequest' &&
+                item.source.state === 'OPEN' &&
+                item.source.author?.login.toLowerCase() === login.toLowerCase()
+              );
+            }
+
+            const previousPending = [];
+
+            for (const assignedIssue of assignedIssues) {
+              if (
+                assignedIssue.number === currentIssue ||
+                assignedIssue.pull_request
+              ) {
+                continue;
+              }
+
+              if (!(await hasOpenPR(assignedIssue.number))) {
+                previousPending.push(assignedIssue.number);
+              }
+            }
+
+            if (previousPending.length === 0) {
+              core.info(`Assignment allowed for @${login}.`);
+              return;
+            }
+
+            const { data: latestIssue } = await github.rest.issues.get({
+              owner,
+              repo,
+              issue_number: currentIssue
+            });
+
+            if (hasOnHoldLabel(latestIssue)) {
+              const currentAssignees = latestIssue.assignees.map(a => a.login);
+              if (currentAssignees.length > 0) {
+                await github.rest.issues.removeAssignees({
+                  owner,
+                  repo,
+                  issue_number: currentIssue,
+                  assignees: currentAssignees
+                });
+              }
+              core.info(`Issue #${currentIssue} was put on hold; assignment removed.`);
+              return;
+            }
+
+            const stillAssigned = latestIssue.assignees.some(
+              assignee => assignee.login.toLowerCase() === login.toLowerCase()
+            );
+
+            if (!stillAssigned) {
+              core.info('Contributor is no longer assigned. Skipping.');
+              return;
+            }
+
+            await github.rest.issues.removeAssignees({
+              owner,
+              repo,
+              issue_number: currentIssue,
+              assignees: [login]
+            });
+
+            const previousIssuesText = previousPending
+              .map(number => `- #${number}`)
+              .join('\n');
+
+            await github.rest.issues.createComment({
+              owner,
+              repo,
+              issue_number: currentIssue,
+              body:
+                `Hi @${login}! 👋\n\n` +
+                'Your assignment to this issue has been automatically removed ' +
+                'because you already have previous assigned issues without an open PR.\n\n' +
+                '**Your pending assignments:**\n' +
+                `${previousIssuesText}\n\n` +
+                '**What to do next:**\n' +
+                '1. Complete your existing assigned issue(s).\n' +
+                '2. Submit a PR referencing the relevant issue(s).\n' +
+                '3. Once you have an open PR, you can claim another issue.\n\n' +
+                'Your previous assignments have NOT been changed.\n\n' +
+                'Thank you for contributing to Smart Attendance! 🚀'
+            });
+
+            core.warning(
+              `@${login} was unassigned from new issue #${currentIssue}.`
+            );
+
+            core.info(
+              `Previous assignments preserved: ${previousPending.join(', ')}`
+            );

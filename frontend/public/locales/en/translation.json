@@ -138,6 +138,15 @@
       "on_track": "On track for finals",
       "off_track": "Needs improvement"
     },
+    "push_card": {
+      "title": "Push reminders",
+      "enable": "Turn on",
+      "disable": "Turn off",
+      "denied": "Blocked. Allow notifications in your browser settings.",
+      "unsupported": "Not supported here. On iPhone or iPad, add the app to your Home Screen first.",
+      "unavailable": "Not available right now.",
+      "error": "Could not update push reminders"
+    },
     "subjects_card": {
       "title": "Subjects",
       "desc": "Keep your current subjects up to date for accurate attendance reports.",
@@ -242,6 +251,7 @@
     "analytics": "Analytics",
     "reports": "Reports",
     "schedule": "Schedule",
+    "contributors": "Contributors",
     "messaging": "Messaging"
   },
   "dashboard": {
@@ -259,7 +269,10 @@
     "camera_checked": "Camera and permissions checked",
     "status": {
       "ready": "Face recognition is ready",
-      "waking_up": "Waking up ML service...",
+      "waking_up": "Warming up ML model...",
+      "retrying": "Retrying ML service ({{attempt}}/{{max}})...",
+      "unavailable": "Face recognition unavailable",
+      "retry": "Retry",
       "checking": "Checking system status..."
     },
     "stats": {
@@ -317,7 +330,11 @@
     "camera_feed": "Camera feed",
     "status": {
       "live": "Live • Active",
-      "waking_up": "Waking up...",
+      "waking_up": "Warming up model...",
+      "retrying": "Retrying ({{attempt}}/{{max}})...",
+      "unavailable": "Unavailable",
+      "retry": "Retry",
+      "processing": "Processing",
       "connecting": "Connecting...",
       "offline": "Offline Mode"
     },
@@ -392,7 +409,10 @@
     "no_match_filter": "No students match \"{{query}}\" with filter \"{{filter}}\"",
     "no_match_selected_filter": "No students match the selected filter \"{{filter}}\"",
     "pagination": {
+      "label": "Student list pages",
       "showing": "Showing {{current}} of {{total}} students",
+      "showing_range": "Showing {{from}}–{{to}} of {{total}} students",
+      "page_info": "Page {{current}} of {{total}}",
       "previous": "Previous",
       "next": "Next"
     },
@@ -603,6 +623,16 @@
     "subtitle": "Generate and export attendance reports for your classes",
     "export_csv": "Export CSV",
     "export_pdf": "Export PDF",
+    "select_subject_first": "Please select a subject first",
+    "download_failed": "Download failed",
+    "download_success": "{{format}} downloaded",
+    "export_failed": "Could not export the report",
+    "pagination": {
+      "showing": "Showing {{showingFrom}}–{{showingTo}} of {{totalStudents}} students",
+      "previous": "Previous",
+      "next": "Next",
+      "page_info": "Page {{current}} of {{total}}"
+    },
     "filters": {
       "title": "Report filters",
       "subtitle": "Choose a date range, classes, and minimum attendance threshold",
@@ -611,12 +641,14 @@
       "select_subject": "Select subject",
       "threshold": "Threshold (minimum %)",
       "reset": "Reset",
-      "threshold_desc": "Show students below {{threshold}}% attendance"
+      "threshold_desc": "Show students below {{threshold}}% attendance",
+      "invalid_range": "End date must be on or after the start date"
     },
     "preview": {
       "title": "Report preview",
       "subtitle": "Summary of student attendance for the selected filters",
-      "view_full": "View full report"
+      "view_full": "View full report",
+      "missing_days": "Not included: {{days}} day(s) in this range have no record of who was present."
     },
     "table": {
       "student": "Student",
@@ -626,7 +658,9 @@
       "percentage": "Attendance %",
       "status": "Status",
       "no_students": "No verified students found for this subject.",
-      "select_subject_prompt": "Please select a subject to view reports."
+      "select_subject_prompt": "Please select a subject to view reports.",
+      "loading": "Loading...",
+      "load_failed": "Could not load the report. Please try again."
     },
     "footer": {
       "showing": "Showing {{count}} students",

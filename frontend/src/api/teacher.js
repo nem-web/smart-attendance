@@ -1,12 +1,31 @@
 import api from "./axiosClient"
+import { toLocalDate } from "../utils/localDate"
+
+/** The date range of a report, for the preview and every export. */
+export const reportDates = (startDate, endDate) => ({
+  ...(startDate && { start_date: toLocalDate(startDate) }),
+  ...(endDate && { end_date: toLocalDate(endDate) }),
+});
+
+export const fetchReportPreview = async (subjectId, startDate, endDate) => {
+  const res = await api.get("/reports/preview", {
+    params: { subject_id: subjectId, ...reportDates(startDate, endDate) },
+  });
+  return res.data;
+};
 
 export const fetchMySubjects = async () => {
   const res = await api.get("/settings/teachers/me/subjects");
   return res.data;
 };
 
-export const fetchSubjectStudents = async (subjectId) => {
-  const res = await api.get(`/settings/teachers/subjects/${subjectId}/students`);
+export const fetchSubjectStudents = async (subjectId, params) => {
+  const config =
+    params && Object.keys(params).length > 0 ? { params } : undefined;
+  const res = await api.get(
+    `/settings/teachers/subjects/${subjectId}/students`,
+    config
+  );
   return res.data;
 };
 
@@ -25,8 +44,7 @@ export const exportAttendanceCSV = async (subjectId, startDate, endDate) => {
   const res = await api.get("/reports/export/csv", {
     params: {
       subject_id: subjectId,
-      start_date: startDate ? startDate.toISOString().split('T')[0] : null,
-      end_date: endDate ? endDate.toISOString().split('T')[0] : null
+      ...reportDates(startDate, endDate)
     },
     responseType: 'blob'
   });
@@ -35,10 +53,7 @@ export const exportAttendanceCSV = async (subjectId, startDate, endDate) => {
 
 export const exportCombinedReport = async (startDate, endDate) => {
   const res = await api.get("/reports/export/combined-pdf", {
-    params: {
-      start_date: startDate ? startDate.toISOString().split('T')[0] : null,
-      end_date: endDate ? endDate.toISOString().split('T')[0] : null
-    },
+    params: reportDates(startDate, endDate),
     responseType: 'blob'
   });
   return res.data;

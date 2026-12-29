@@ -44,14 +44,10 @@ class Settings(BaseSettings):
         api_key = self.ML_API_KEY or self.API_KEY
 
         if not api_key or not api_key.strip():
-            raise ValueError(
-                "ML_API_KEY or legacy API_KEY must be configured."
-            )
+            raise ValueError("ML_API_KEY or legacy API_KEY must be configured.")
 
         if api_key.strip() == "dev-ml-key":
-            raise ValueError(
-                "The insecure development API key is not allowed."
-            )
+            raise ValueError("The insecure development API key is not allowed.")
 
         self.ML_API_KEY = api_key
         self.API_KEY = api_key

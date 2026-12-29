@@ -6,7 +6,7 @@ This test ensures that:
 2. The get_my_subjects endpoint returns correct attendance data
 """
 
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from bson import ObjectId
@@ -126,46 +126,32 @@ async def test_student_attendance_percentage_calculated_correctly_present_and_ab
     )
 
     # Mark as present 3 times
-    for _ in range(3):
+    for i in range(3):
         response = await client.post(
             "/attendance/confirm",
             headers=teacher_headers,
             json={
                 "subject_id": str(subject_id),
-                "date": str(date.today()),
+                "date": str(date.today() - timedelta(days=4 - i)),
                 "present_students": [str(student_id)],
                 "absent_students": [],
             },
         )
         assert response.status_code == 200
 
-        # Manually update lastMarkedAt to simulate different days
-        await db.subjects.update_one(
-            {"_id": subject_id, "students.student_id": student_id},
-            {"$set": {"students.$[s].attendance.lastMarkedAt": "1970-01-01"}},
-            array_filters=[{"s.student_id": student_id}],
-        )
-
     # Mark as absent 2 times
-    for _ in range(2):
+    for i in range(3, 5):
         response = await client.post(
             "/attendance/confirm",
             headers=teacher_headers,
             json={
                 "subject_id": str(subject_id),
-                "date": str(date.today()),
+                "date": str(date.today() - timedelta(days=4 - i)),
                 "present_students": [],
                 "absent_students": [str(student_id)],
             },
         )
         assert response.status_code == 200
-
-        # Manually update lastMarkedAt to simulate different days
-        await db.subjects.update_one(
-            {"_id": subject_id, "students.student_id": student_id},
-            {"$set": {"students.$[s].attendance.lastMarkedAt": "1970-01-01"}},
-            array_filters=[{"s.student_id": student_id}],
-        )
 
     # Verify final state
     subject = await db.subjects.find_one({"_id": subject_id})
@@ -254,22 +240,12 @@ async def test_get_my_subjects_returns_correct_attendance_data(
             headers=teacher_headers,
             json={
                 "subject_id": str(subject_id),
-                "date": str(date.today()),
+                "date": str(date.today() - timedelta(days=4 - i)),
                 "present_students": [str(student_user_id)],  # Fixed: use userId
                 "absent_students": [],
             },
         )
         assert response.status_code == 200
-
-        # Reset lastMarkedAt to allow marking again
-        await db.subjects.update_one(
-            {
-                "_id": subject_id,
-                "students.student_id": student_user_id,
-            },  # Fixed: use userId
-            {"$set": {"students.$[s].attendance.lastMarkedAt": "1970-01-01"}},
-            array_filters=[{"s.student_id": student_user_id}],  # Fixed: use userId
-        )
 
     # Mark absent once
     response = await client.post(

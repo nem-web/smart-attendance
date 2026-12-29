@@ -1,50 +1,194 @@
-from fastapi import APIRouter, Depends, HTTPException, Request, Body, Response
+import base64
+import hashlib
+import hmac
+import secrets
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import structlog
+from bson import ObjectId
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, Response
+from webauthn import options_to_json
+from webauthn.helpers import (
+    parse_authentication_credential_json,
+    parse_registration_credential_json,
+)
+
+from app.core.email import BrevoEmailService
 from app.core.security import get_current_user
 from app.db.mongo import db
+from app.services.attendance_device_service import (
+    AttendanceDeviceConflict,
+    RecoveryVerificationRequired,
+    enroll_or_replace,
+    get_active_credential,
+    get_status,
+    is_registry_active,
+    revoke_active,
+)
 from app.services.webauthn_service import (
-    generate_reg_options,
-    verify_reg_response,
     generate_auth_options,
+    generate_reg_options,
     get_rp_id,
     verify_auth_response,
+    verify_reg_response,
 )
-from webauthn.helpers import (
-    parse_registration_credential_json,
-    parse_authentication_credential_json,
-)
-from webauthn import options_to_json
-
-from bson import ObjectId
-import structlog
 
 logger = structlog.get_logger()
-
 router = APIRouter(prefix="/webauthn", tags=["WebAuthn"])
+RECOVERY_OTP_TTL_MINUTES = 10
+RECOVERY_OTP_MAX_ATTEMPTS = 5
+OTP_FIELDS = {
+    "attendance_device_recovery_otp_hash": "",
+    "attendance_device_recovery_otp_expires_at": "",
+    "attendance_device_recovery_otp_attempts": "",
+}
+
+
+def _otp_hash(user_id, otp):
+    return hashlib.sha256(f"{user_id}:attendance-device:{otp}".encode()).hexdigest()
+
+
+def _serialize(value):
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _serialize(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_serialize(item) for item in value]
+    return value
+
+
+async def _load_user(current_user):
+    user_doc = await db.users.find_one({"_id": ObjectId(current_user["id"])})
+    if not user_doc:
+        raise HTTPException(status_code=404, detail="User not found")
+    return user_doc
+
+
+async def _consume_recovery_otp(user_doc, otp):
+    """Atomically validate and consume the OTP (single-use even under
+    concurrent replacement/revocation attempts)."""
+    if not otp:
+        return False
+    stored = user_doc.get("attendance_device_recovery_otp_hash")
+    expires_at = user_doc.get("attendance_device_recovery_otp_expires_at")
+    attempts = user_doc.get("attendance_device_recovery_otp_attempts", 0)
+    if not stored or not expires_at or attempts >= RECOVERY_OTP_MAX_ATTEMPTS:
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if datetime.now(timezone.utc) > expires_at:
+        return False
+    if not hmac.compare_digest(stored, _otp_hash(str(user_doc["_id"]), otp)):
+        await db.users.update_one(
+            {"_id": user_doc["_id"]},
+            {"$inc": {"attendance_device_recovery_otp_attempts": 1}},
+        )
+        return False
+    consumed = await db.users.find_one_and_update(
+        {
+            "_id": user_doc["_id"],
+            "attendance_device_recovery_otp_hash": stored,
+            "attendance_device_recovery_otp_expires_at": {
+                "$gt": datetime.now(timezone.utc),
+            },
+        },
+        {"$unset": OTP_FIELDS},
+    )
+    return consumed is not None
+
+
+async def _clear_recovery_otp(user_doc):
+    await db.users.update_one({"_id": user_doc["_id"]}, {"$unset": OTP_FIELDS})
+
+
+@router.get("/device/status")
+async def device_status(current_user: dict = Depends(get_current_user)):
+    user_doc = await _load_user(current_user)
+    return _serialize(await get_status(db, user_doc["_id"], user_doc))
+
+
+@router.post("/device/recovery-otp")
+async def request_recovery_otp(current_user: dict = Depends(get_current_user)):
+    user_doc = await _load_user(current_user)
+    if not user_doc.get("email"):
+        raise HTTPException(status_code=400, detail="No email on file for recovery")
+    otp = f"{secrets.randbelow(1_000_000):06d}"
+    await db.users.update_one(
+        {"_id": user_doc["_id"]},
+        {
+            "$set": {
+                "attendance_device_recovery_otp_hash": _otp_hash(
+                    str(user_doc["_id"]), otp
+                ),
+                "attendance_device_recovery_otp_expires_at": datetime.now(timezone.utc)
+                + timedelta(minutes=RECOVERY_OTP_TTL_MINUTES),
+                "attendance_device_recovery_otp_attempts": 0,
+            }
+        },
+    )
+    try:
+        await BrevoEmailService.send_device_binding_otp_email(
+            to_email=user_doc["email"],
+            user_name=user_doc.get("full_name") or user_doc.get("name") or "Student",
+            otp=otp,
+        )
+    except Exception:
+        await _clear_recovery_otp(user_doc)
+        logger.exception("webauthn.recovery_otp_send.failed")
+        raise HTTPException(status_code=502, detail="Could not send recovery code")
+    return {"status": "sent", "expires_in_minutes": RECOVERY_OTP_TTL_MINUTES}
+
+
+@router.post("/device/revoke")
+async def revoke_device(
+    body: dict = Body(...), current_user: dict = Depends(get_current_user)
+):
+    user_doc = await _load_user(current_user)
+    recovery_verified = await _consume_recovery_otp(user_doc, body.get("recovery_otp"))
+    try:
+        status = await revoke_active(db, user_doc, recovery_verified=recovery_verified)
+    except RecoveryVerificationRequired as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except AttendanceDeviceConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return _serialize(status)
 
 
 @router.post("/register/options")
 async def register_options(
-    request: Request, current_user: dict = Depends(get_current_user)
+    request: Request,
+    body: dict = Body(default={}),
+    current_user: dict = Depends(get_current_user),
 ):
     origin = request.headers.get("origin")
     rp_id = get_rp_id(origin)
-    rp_name = "Smart Attendance"  # Can be dynamic
-
     try:
-        # Check if user already has a credential? Maybe allow multiple?
-        # For now, allow multiple.
-
-        # current_user from get_current_user only has {id, role, email}
-        # We need the full user object for webauthn service
-        user_doc = await db.users.find_one({"_id": ObjectId(current_user["id"])})
-        if not user_doc:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        options = await generate_reg_options(user_doc, rp_id, rp_name)
+        user_doc = await _load_user(current_user)
+        if user_doc.get("role") == "student" and not user_doc.get("is_verified"):
+            raise HTTPException(
+                status_code=403,
+                detail="Verify your account before enrolling an attendance device",
+            )
+        status = await get_status(db, user_doc["_id"], user_doc)
+        if status["has_active_device"] and not (body or {}).get("replacement"):
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "attendance_device_already_active",
+                    "message": "An active attendance device already exists. "
+                    "Use the recovery-verified replacement flow.",
+                    "credential_fingerprint": status["credential_fingerprint"],
+                },
+            )
+        options = await generate_reg_options(user_doc, rp_id, "Smart Attendance")
         return Response(content=options_to_json(options), media_type="application/json")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("webauthn.register_options.failed", error=str(e))
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail="Registration options failed")
 
 
 @router.post("/register/verify")
@@ -55,15 +199,70 @@ async def register_verify(
 ):
     origin = request.headers.get("origin")
     rp_id = get_rp_id(origin)
-
+    credential_json = body.get("credential") if isinstance(body, dict) else None
+    if credential_json is None:
+        credential_json = body
+    recovery_otp = body.get("recovery_otp") if isinstance(body, dict) else None
     try:
-        user_doc = await db.users.find_one({"_id": ObjectId(current_user["id"])})
-        if not user_doc:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        credential = parse_registration_credential_json(body)
+        user_doc = await _load_user(current_user)
+        if user_doc.get("role") == "student" and not user_doc.get("is_verified"):
+            raise HTTPException(
+                status_code=403,
+                detail="Verify your account before enrolling an attendance device",
+            )
+        await get_status(db, user_doc["_id"], user_doc)
+        active = await get_active_credential(db, user_doc["_id"])
+        recovery_verified = False
+        if active is not None:
+            recovery_verified = await _consume_recovery_otp(user_doc, recovery_otp)
+            if not recovery_verified:
+                raise HTTPException(
+                    status_code=409,
+                    detail={
+                        "code": "attendance_device_replacement_requires_recovery",
+                        "message": "Replacement requires the emailed recovery code.",
+                    },
+                )
+        pre_existing_ids = {
+            cred.get("credential_id")
+            for cred in user_doc.get("webauthn_credentials", [])
+        }
+        credential = parse_registration_credential_json(credential_json)
         result = await verify_reg_response(user_doc, credential, origin, rp_id)
-        return {"status": "success", "credential_id": result["credential_id"]}
+        credential_id = result["credential_id"]
+        refreshed = await _load_user(current_user)
+        embedded = next(
+            (
+                cred
+                for cred in refreshed.get("webauthn_credentials", [])
+                if cred.get("credential_id") == credential_id
+            ),
+            None,
+        )
+        if embedded is None:
+            raise HTTPException(status_code=500, detail="Credential was not saved")
+
+        def _unb64(value):
+            return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+        verification = SimpleNamespace(
+            credential_id=_unb64(credential_id),
+            credential_public_key=_unb64(embedded["public_key"]),
+            sign_count=embedded.get("sign_count", 0),
+        )
+        try:
+            status = await enroll_or_replace(
+                db, refreshed, verification, recovery_verified=recovery_verified
+            )
+        except (AttendanceDeviceConflict, RecoveryVerificationRequired) as exc:
+            if credential_id not in pre_existing_ids:
+                pull = {"webauthn_credentials": {"credential_id": credential_id}}
+                await db.users.update_one({"_id": user_doc["_id"]}, {"$pull": pull})
+            code = 409 if isinstance(exc, AttendanceDeviceConflict) else 403
+            raise HTTPException(status_code=code, detail=str(exc))
+        return {"status": "verified", "device": _serialize(status)}
+    except HTTPException:
+        raise
     except Exception as e:
         logger.exception("webauthn.register_verify.failed", error=str(e))
         raise HTTPException(status_code=400, detail=str(e))
@@ -75,24 +274,22 @@ async def authenticate_options(
 ):
     origin = request.headers.get("origin")
     rp_id = get_rp_id(origin)
-
     try:
-        user_doc = await db.users.find_one({"_id": ObjectId(current_user["id"])})
-        if not user_doc:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        # Start registration or auth
+        user_doc = await _load_user(current_user)
+        await get_status(db, user_doc["_id"], user_doc)
+        user_doc = await _load_user(current_user)
+        active_creds = []
+        for cred in user_doc.get("webauthn_credentials", []):
+            if await is_registry_active(db, user_doc["_id"], cred.get("credential_id")):
+                active_creds.append(cred)
+        user_doc = {**user_doc, "webauthn_credentials": active_creds}
         options = await generate_auth_options(user_doc, rp_id)
-
-        logger.debug(
-            "webauthn.auth_options_generated",
-            challenge_present=True if options.challenge else False,
-        )
-
         return Response(content=options_to_json(options), media_type="application/json")
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.error("webauthn.auth_options_error", error=str(e), exc_info=True)
-        raise HTTPException(status_code=500, detail=str(e))
+        logger.exception("webauthn.authenticate_options.failed", error=str(e))
+        raise HTTPException(status_code=500, detail="Authentication options failed")
 
 
 @router.post("/authenticate/verify")
@@ -103,21 +300,21 @@ async def authenticate_verify(
 ):
     origin = request.headers.get("origin")
     rp_id = get_rp_id(origin)
-
     try:
-        user_doc = await db.users.find_one({"_id": ObjectId(current_user["id"])})
-        if not user_doc:
-            raise HTTPException(status_code=404, detail="User not found")
-
-        logger.debug(
-            "webauthn.verify_called",
-            user_id=str(user_doc["_id"]),
-            challenge_present=bool(user_doc.get("current_challenge")),
-        )
-
+        user_doc = await _load_user(current_user)
+        await get_status(db, user_doc["_id"], user_doc)
+        user_doc = await _load_user(current_user)
+        credential_id = body.get("id") if isinstance(body, dict) else None
+        if not await is_registry_active(db, user_doc["_id"], credential_id):
+            raise HTTPException(
+                status_code=403,
+                detail="This attendance device is not the active device",
+            )
         credential = parse_authentication_credential_json(body)
         await verify_auth_response(user_doc, credential, origin, rp_id)
         return {"status": "success"}
+    except HTTPException:
+        raise
     except Exception as e:
-        logger.exception("webauthn.verify_failed", error=str(e))
+        logger.exception("webauthn.authenticate_verify.failed", error=str(e))
         raise HTTPException(status_code=400, detail=str(e))

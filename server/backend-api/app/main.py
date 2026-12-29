@@ -14,6 +14,7 @@ from sentry_sdk.integrations.fastapi import FastApiIntegration
 
 # Routers
 from app.api.routes.auth import router as auth_router
+from app.api.routes.contributors import router as contributors_router
 from app.api.routes.students import router as student_router
 from app.api.routes.webauthn import router as webauthn_router
 from app.api.routes.attendance import router as attendance_router
@@ -32,7 +33,9 @@ from app.api.routes.teacher_settings import router as teacher_settings_router
 from .core.config import APP_NAME, ORIGINS
 
 # Services
-from app.services.attendance_daily import ensure_indexes as ensure_attendance_daily_indexes
+from app.services.attendance_daily import (
+    ensure_indexes as ensure_attendance_daily_indexes,
+)
 from app.services.attendance import ensure_indexes as ensure_attendance_indexes
 from app.services.schedule_service import ensure_indexes as ensure_schedule_indexes
 from app.services.ml_client import ml_client
@@ -53,7 +56,10 @@ from prometheus_fastapi_instrumentator import Instrumentator
 from .core.logging import setup_logging
 
 # Exceptions
-from .core.error_handlers import smart_attendance_exception_handler, generic_exception_handler
+from .core.error_handlers import (
+    smart_attendance_exception_handler,
+    generic_exception_handler,
+)
 from .core.exceptions import SmartAttendanceException
 
 # Middleware
@@ -84,6 +90,7 @@ if SENTRY_DSN := os.getenv("SENTRY_DSN"):
 
 
 # ---------------- LIFESPAN ----------------
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -137,6 +144,7 @@ async def lifespan(app: FastAPI):
 
 # ---------------- CREATE APP ----------------
 
+
 def create_app() -> FastAPI:
 
     app = FastAPI(
@@ -169,7 +177,6 @@ def create_app() -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
-
 
     # ---------------- SECURITY MIDDLEWARE ----------------
 
@@ -209,6 +216,9 @@ def create_app() -> FastAPI:
     app.include_router(analytics_router, prefix="/api")
     app.include_router(exams_router, prefix="/api")
     app.include_router(health_router)
+    app.include_router(contributors_router, prefix="/api")
+    # The Vite and Vercel proxies strip /api before forwarding.
+    app.include_router(contributors_router, include_in_schema=False)
     app.include_router(holidays_router, prefix="/api")
     app.include_router(notifications_router, prefix="/api")
     app.include_router(qr_router, prefix="/api")
@@ -244,7 +254,6 @@ app = socketio.ASGIApp(sio, app)
 # ---------------- LOCAL RUN ----------------
 
 if __name__ == "__main__":
-
     import uvicorn
 
     uvicorn.run(

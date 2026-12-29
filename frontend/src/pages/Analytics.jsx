@@ -29,6 +29,8 @@ import {
 } from "../api/analytics";
 import { fetchMySubjects } from "../api/teacher";
 import { AnalyticsSkeleton } from "../components/Skeleton";
+import { toLocalDate } from "../utils/localDate";
+import Spinner from "../components/Spinner";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import toast from "react-hot-toast";
@@ -140,16 +142,15 @@ export default function Analytics() {
     let isMounted = true;
 
     const getPeriodDates = () => {
-      const end = new Date();
-      const start = new Date();
-      if (selectedPeriod === "Week") start.setDate(end.getDate() - 7);
-      else if (selectedPeriod === "Month") start.setMonth(end.getMonth() - 1);
-      else if (selectedPeriod === "Semester")
-        start.setMonth(end.getMonth() - 6);
-      return {
-        start: start.toISOString().split("T")[0],
-        end: end.toISOString().split("T")[0],
-      };
+        const end = new Date();
+        const start = new Date();
+        if (selectedPeriod === 'Week') start.setDate(end.getDate() - 7);
+        else if (selectedPeriod === 'Month') start.setMonth(end.getMonth() - 1);
+        else if (selectedPeriod === 'Semester') start.setMonth(end.getMonth() - 6);
+        return { 
+            start: toLocalDate(start),
+            end: toLocalDate(end),
+        };
     };
 
     const loadAnalytics = async () => {

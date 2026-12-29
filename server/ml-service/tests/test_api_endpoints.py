@@ -122,5 +122,39 @@ def test_detect_faces_success():
         assert loc["left"] == 10
         assert loc["right"] == 60
         assert loc["bottom"] == 60
-        assert loc["right"] == 60
-        assert loc["bottom"] == 60
+
+
+def test_encode_and_detect_preserve_decoded_rgb_array():
+    # Solid red PNG -> RGB array must have R > B
+    rgb = np.zeros((80, 80, 3), dtype=np.uint8)
+    rgb[:, :, 0] = 250
+    buf = io.BytesIO()
+    Image.fromarray(rgb).save(buf, format="PNG")
+    b64_img = base64.b64encode(buf.getvalue()).decode("utf-8")
+
+    with (
+        patch.object(fr_module, "detect_faces", return_value=[(10, 50, 50, 10)]) as md,
+        patch.object(fr_module, "get_face_embedding", return_value=[0.1] * 128) as me,
+    ):
+        enc = client.post("/api/ml/encode-face", json={"image_base64": b64_img})
+        det = client.post("/api/ml/detect-faces", json={"image_base64": b64_img})
+
+    assert enc.status_code == 200 and enc.json()["success"] is True
+    assert det.status_code == 200 and det.json()["success"] is True
+    assert md.call_count == 2
+    assert me.call_count == 2
+    for call in md.call_args_list:
+        arr = call.args[0]
+        assert arr.shape == (80, 80, 3)
+        assert arr[0, 0, 0] > 200 and arr[0, 0, 2] < 50
+
+
+def test_encode_and_detect_reject_invalid_image():
+    enc = client.post("/api/ml/encode-face", json={"image_base64": "not-valid-b64!!!"})
+    det = client.post("/api/ml/detect-faces", json={"image_base64": "not-valid-b64!!!"})
+    assert enc.status_code == 200
+    assert enc.json()["success"] is False
+    assert enc.json()["error_code"] == "INVALID_FORMAT"
+    assert det.status_code == 200
+    assert det.json()["success"] is False
+    assert det.json()["error"] is not None

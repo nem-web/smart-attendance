@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { fetchMyStudentProfile } from "../../api/auth";
 import { 
   ArrowLeft, 
   Info, 
@@ -19,14 +21,30 @@ export default function StudentForecast() {
     i18n.changeLanguage(lng);
   };
   
-  // Mock calculation constants
-  const currentAttendance = 74;
-  const totalClassesSoFar = 40;
-  const futureClassesMax = 20;
+  const { data, isLoading, isError } = useQuery({
+    queryKey: ["myStudentProfile"],
+    queryFn: fetchMyStudentProfile,
+    retry: false,
+  });
+  const attendance = data?.attendance;
+  if (isLoading || isError || !attendance?.total_classes) {
+    const message = isLoading
+      ? t("common.loading", { defaultValue: "Loading…" })
+      : isError
+        ? t("forecast.load_error", { defaultValue: "Could not load attendance." })
+        : t("forecast.no_records", { defaultValue: "No attendance recorded yet." });
+    return (
+      <div className="min-h-screen flex flex-col md:flex-row">
+        <StudentNavigation activePage="forecast" />
+        <p role="status" className="m-auto p-6">{message}</p>
+      </div>
+    );
+  }
 
-  // Simple linear projection for the demo
-  // Formula: (Present + New) / (Total + New) * 100
-  const presentSoFar = (currentAttendance / 100) * totalClassesSoFar;
+  const currentAttendance = attendance.percentage;
+  const totalClassesSoFar = attendance.total_classes;
+  const presentSoFar = attendance.present;
+  const futureClassesMax = 20;
   const denom = totalClassesSoFar + classesToAttend;
   const projectedRatio = denom > 0
     ? (presentSoFar + classesToAttend) / denom

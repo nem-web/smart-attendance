@@ -179,21 +179,14 @@ The `ml_client.py` module provides HTTP client for ML service communication:
 from app.services.ml_client import ml_client
 
 # Encode single face
-result = await ml_client.encode_face(
-    image_base64=base64_image,
-    validate_single=True
-)
+result = await ml_client.encode_face(image_base64=base64_image, validate_single=True)
 
 # Detect multiple faces
-result = await ml_client.detect_faces(
-    image_base64=base64_image,
-    num_jitters=3
-)
+result = await ml_client.detect_faces(image_base64=base64_image, num_jitters=3)
 
 # Batch match faces
 result = await ml_client.batch_match(
-    detected_faces=[{"embedding": [...]}],
-    candidate_embeddings=[...]
+    detected_faces=[{"embedding": [...]}], candidate_embeddings=[...]
 )
 ```
 
@@ -657,3 +650,15 @@ See main repository CONTRIBUTING.md
 ## License
 
 See main repository LICENSE
+
+### WOCS contributors
+
+`GET /api/contributors` (also `/contributors` behind the frontend proxy) returns
+the ranked contributors, UTC `updated_at` time and a `stale` flag. Human authors
+and assignees of WOCS-labelled issues and PRs participate. Only merged, labelled
+PRs score, once per PR for its author. Ties use case-insensitive GitHub login order.
+
+The API reads public data from nem-web/smart-attendance. Optionally set
+`WOCS_GITHUB_TOKEN` on the API server only for a larger GitHub request allowance.
+Each worker caches successful results for ten minutes and backs off on errors.
+If no snapshot exists during an outage, callers receive 503 and Retry-After.

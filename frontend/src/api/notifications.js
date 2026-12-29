@@ -90,3 +90,18 @@ export const deleteAllNotifications = async () => {
   return response.data;
 };
 
+/**
+ * VAPID public key needed to subscribe this browser to push
+ */
+export const getPushPublicKey = async () => {
+  const response = await api.get("/notifications/push/public-key");
+  return response.data.public_key;
+};
+
+export const savePushSubscription = async (subscription) => {
+  await api.post("/notifications/push/subscription", subscription);
+};
+
+export const deletePushSubscription = async (endpoint) => {
+  await api.delete("/notifications/push/subscription", { data: { endpoint } });
+};

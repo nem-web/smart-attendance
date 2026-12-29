@@ -33,9 +33,7 @@ export const pingBackend = () => {
     })
       .then((response) => {
         clearTimeout(timeoutId);
-        if (response.ok) {
-          
-        } else {
+        if (!response.ok) {
           console.warn(
             `[KeepAlive] Backend ping returned status ${response.status}`
           );

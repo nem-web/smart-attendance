@@ -1,8 +1,11 @@
 import axios from "axios";
 import { getOrCreateDeviceUUID } from "../utils/deviceBinding"; // Update path if needed
+import { updateOfflineSession } from "../utils/offlineStorage";
+import { removeBrowserPushSubscription } from "../utils/pushSubscription";
+import { getApiBaseUrl } from "./apiBase";
 
 const api = axios.create({
-  baseURL:  `${(import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "")}/api`,
+  baseURL: getApiBaseUrl(),
   withCredentials: true,
 });
 
@@ -23,6 +26,68 @@ api.interceptors.request.use((config) => {
   config.headers["X-Device-ID"] = getOrCreateDeviceUUID();
   return config;
 });
+
+// Tabs share localStorage, so only one of them may refresh at a time
+const withTabLock = (task) =>
+  navigator.locks ? navigator.locks.request("refresh-session", task) : task();
+
+const REFRESH_TIMEOUT_MS = 30_000;
+
+const endSession = async () => {
+  // Preserve device UUID before clearing storage on refresh failure
+  const currentDeviceId = localStorage.getItem("device_uuid");
+  localStorage.clear();
+  if (currentDeviceId) {
+    localStorage.setItem("device_uuid", currentDeviceId);
+  }
+  await updateOfflineSession();
+  await removeBrowserPushSubscription();
+  window.location.href = "/login";
+};
+
+const requestNewTokens = async (rejectedAuthorization) => {
+  // Another request or tab may have refreshed while this one was waiting
+  const token = localStorage.getItem("token");
+  if (token && `Bearer ${token}` !== rejectedAuthorization) return;
+
+  const refreshToken = localStorage.getItem("refresh_token");
+  // False after a logout or a new login, whose tokens must stay as they are
+  const isSameSession = () =>
+    Boolean(refreshToken) && localStorage.getItem("refresh_token") === refreshToken;
+  if (!isSameSession()) throw new Error("Signed out");
+
+  let data;
+  try {
+    // The timeout releases the lock, so a stalled refresh cannot block every tab
+    ({ data } = await axios.post(
+      "/auth/refresh-token",
+      { refresh_token: refreshToken },
+      { timeout: REFRESH_TIMEOUT_MS }
+    ));
+  } catch (error) {
+    // Without an answer (offline, timeout) the refresh token may still be valid
+    if (error.response && isSameSession()) await endSession();
+    throw error;
+  }
+  if (!isSameSession()) throw new Error("The session changed during the refresh");
+
+  localStorage.setItem("token", data.token);
+  if (data.refresh_token) {
+    localStorage.setItem("refresh_token", data.refresh_token);
+  }
+  updateOfflineSession();
+};
+
+// A refresh token works only once, so requests that fail together share one refresh
+let currentRefresh = null;
+const refreshSession = (rejectedAuthorization) => {
+  currentRefresh ??= withTabLock(() => requestNewTokens(rejectedAuthorization)).finally(
+    () => {
+      currentRefresh = null;
+    }
+  );
+  return currentRefresh;
+};
 
 api.interceptors.response.use(
   (response) => response,
@@ -90,6 +155,8 @@ api.interceptors.response.use(
       if (currentDeviceId) {
         localStorage.setItem("device_uuid", currentDeviceId);
       }
+      updateOfflineSession();
+      removeBrowserPushSubscription();
 
       toast.error(
         "You have been logged out because this account was logged in on another device",
@@ -108,30 +175,15 @@ api.interceptors.response.use(
        =============================== */
     if (error.response?.status === 401 && !originalRequest._retry) {
       originalRequest._retry = true;
-      const refreshToken = localStorage.getItem("refresh_token");
 
-      if (refreshToken) {
+      if (localStorage.getItem("refresh_token")) {
         try {
-          const res = await axios.post("/auth/refresh-token", {
-            refresh_token: refreshToken,
-          });
-
-          localStorage.setItem("token", res.data.token);
-          if (res.data.refresh_token) {
-            localStorage.setItem("refresh_token", res.data.refresh_token);
-          }
-
-          api.defaults.headers.common.Authorization = "Bearer " + res.data.token;
-          return api(originalRequest);
+          await refreshSession(originalRequest.headers.Authorization);
         } catch {
-          // CRITICAL FIX: Preserve device UUID before clearing storage on refresh failure
-          const currentDeviceId = localStorage.getItem("device_uuid");
-          localStorage.clear();
-          if (currentDeviceId) {
-            localStorage.setItem("device_uuid", currentDeviceId);
-          }
-          window.location.href = "/login";
+          return Promise.reject(error);
         }
+        // The request interceptor adds the new token
+        return api(originalRequest);
       }
     }
 

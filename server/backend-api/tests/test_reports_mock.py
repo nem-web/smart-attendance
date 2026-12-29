@@ -49,6 +49,18 @@ async def test_export_csv_logic():
     # find_one is awaited, so it should be an AsyncMock returning the dict
     mock_db.subjects.find_one = AsyncMock(return_value=mock_subject)
 
+    # Date-bounded exports read canonical daily marks rather than lifetime totals.
+    mock_db.attendance.find.return_value = AsyncIterator(
+        [
+            {"student_id": student_id, "date": f"2023-01-{i + 1:02d}", "present": i < 8}
+            for i in range(10)
+        ]
+    )
+    mock_db.attendance_daily.find_one = AsyncMock(return_value=None)
+    mock_db.attendance_logs.find.return_value = MagicMock(
+        to_list=AsyncMock(return_value=[])
+    )
+
     # Mock Users Find (Cursor)
     mock_user = {
         "_id": student_id,
@@ -78,6 +90,10 @@ async def test_export_csv_logic():
                 end_date="2023-01-31",
                 current_teacher=current_teacher,
             )
+
+            query = mock_db.attendance.find.call_args.args[0]
+            assert query["date"] == {"$gte": "2023-01-01", "$lte": "2023-01-31"}
+            assert query["period"] == 0
 
             # Check if response is JSON (error)
             if response.headers.get("content-type") == "application/json":
@@ -131,6 +147,9 @@ async def test_export_csv_not_found():
     with patch("app.api.routes.reports.db", mock_db):
         with pytest.raises(HTTPException) as excinfo:
             await export_attendance_csv(
-                subject_id=str(subject_id), current_teacher=current_teacher
+                subject_id=str(subject_id),
+                start_date=None,
+                end_date=None,
+                current_teacher=current_teacher,
             )
         assert excinfo.value.status_code == 404

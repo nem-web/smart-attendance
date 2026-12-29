@@ -1,5 +1,4 @@
 import base64
-import base64
 import logging
 import time
 from typing import Dict
@@ -16,7 +15,6 @@ from fastapi import (
     Query,
     status,
 )
-from pymongo import UpdateOne
 
 from geopy.distance import geodesic
 from app.core.config import (
@@ -26,15 +24,14 @@ from app.core.config import (
 )
 from app.api.deps import get_current_teacher
 from app.db.mongo import db
-from app.services.attendance_daily import save_daily_summary
-from app.services.attendance import log_grouped_attendance
+from app.services.attendance_ledger import record_marks
 from app.services.ml_client import ml_client
 from app.schemas.attendance import AttendanceConfirm
 from app.utils.geo import calculate_distance
 from app.schemas.attendance import QRAttendanceRequest
 from app.core.security import get_current_user
 from app.utils.jwt_token import decode_jwt
-from app.utils.school_time import school_today
+from app.utils.school_time import school_now, school_today
 from fastapi import Depends
 
 from app.services.attendance_socket_service import stop_and_save_session, sio
@@ -105,7 +102,7 @@ async def websocket_endpoint(
     try:
         while True:
             # 2. Receive JSON command
-            # Expected format: {"command": "process_frame", "image": "base64...", "subject_id": "..."}
+            # Frame commands carry a base64 image and a subject ID.
             data = await websocket.receive_json()
             command = data.get("command")
 
@@ -119,9 +116,7 @@ async def websocket_endpoint(
                 if current_time - last_process_time < min_process_interval:
                     # Drop frame if sending too fast
                     # Send completion so client clears in-flight flag
-                    await websocket.send_json(
-                        {"type": "complete", "status": "ignored"}
-                    )
+                    await websocket.send_json({"type": "complete", "status": "ignored"})
                     continue
                 last_process_time = current_time
 
@@ -204,7 +199,9 @@ async def websocket_endpoint(
                         "professor_ids", []
                     ):
                         logger.warning(
-                            f"Subject mismatch for user {user_id}. Subject: {subject_id}"
+                            "Subject mismatch for user %s. Subject: %s",
+                            user_id,
+                            subject_id,
                         )
                         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                         return
@@ -431,9 +428,7 @@ async def mark_attendance_qr(
     - token is valid
     - student location within allowed radius
 
-    Updates:
-    - subjects.students.attendance array (adds attendance record)
-    - subjects.students.present_count (increments counter)
+    Commit a durable daily mark before notifying the live session.
     """
     if current_user["role"] != "student":
         raise HTTPException(status_code=403, detail="Only students can mark attendance")
@@ -478,15 +473,16 @@ async def mark_attendance_qr(
 
     subject_oid = ObjectId(subject_id)
 
-    # Validate date is today
+    # Validate that the QR code was made today, in the school's time zone
     from datetime import datetime, timezone
 
     try:
         qr_date = datetime.fromisoformat(payload.date.replace("Z", "+00:00"))
-        today = datetime.now(timezone.utc).date()
-        qr_day = qr_date.date()
+        today = school_today()
+        if qr_date.tzinfo:
+            qr_date = qr_date.astimezone(school_now().tzinfo)
 
-        if qr_day != today:
+        if qr_date.date() != today:
             raise HTTPException(
                 status_code=400,
                 detail=(
@@ -557,89 +553,23 @@ async def mark_attendance_qr(
     else:
         logger.debug("Skipping distance calculation: teacher location is 0.0")
 
-    # 3. Mark Attendance (Update Subject)
-    today = school_today().isoformat()
-
-    # Check if student has already marked attendance today for this subject
-    existing_subject = await db.subjects.find_one(
-        {
-            "_id": subject_oid,
-            "students": {
-                "$elemMatch": {
-                    "student_id": student_oid,
-                    "attendance.lastMarkedAt": today,
-                }
-            },
-        }
-    )
-
-    if existing_subject:
-        raise HTTPException(
-            status_code=409, detail="Attendance already marked for today"
-        )
-
-    # Update the student's attendance in the subject document
-    # 1. Push attendance record to the attendance array
-    # 2. Increment present counter
-    # 3. Update lastMarkedAt
-    # Note: attendanceRecords array will grow over time. For production use,
-    # consider archiving old records or using a separate collection for
-    # historical data to avoid hitting MongoDB's 16MB document size limit.
-    attendance_record = {
-        "date": today,
-        "status": "Proxy" if is_proxy_suspected else "Present",
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "method": "qr",
-    }
-
-    update_query = {
-        "$push": {"students.$.attendanceRecords": attendance_record},
-        "$inc": {
-            "students.$.attendance.total": 1,
-        },
-        "$set": {"students.$.attendance.lastMarkedAt": today},
-    }
-
-    if not is_proxy_suspected:
-        update_query["$inc"]["students.$.attendance.present"] = 1
-    else:
-        update_query["$inc"]["students.$.attendance.absent"] = 1
-
-    result = await db.subjects.update_one(
-        {"_id": subject_oid, "students.student_id": student_oid},
-        update_query,
-    )
-
-    if result.modified_count == 0:
-        raise HTTPException(
-            status_code=404,
-            detail="Student not enrolled in this subject or already marked",
-        )
-
-    # 4. Save audit record including is_proxy_suspected
-    # Use a dedicated attendance_logs collection to store audit events,
-    # avoiding unbounded growth and schema changes on the nested students
-    # array in subjects.
-
-    timestamp_iso = datetime.now(timezone.utc).isoformat()
-
-    await log_grouped_attendance(
-        subject_id=subject_oid,
-        date_str=today,
-        students=[
-            {
-                "studentId": student_oid,
-                "scanTime": timestamp_iso,
-                "method": "qr",
+    await record_marks(
+        db,
+        subject_oid,
+        today.isoformat(),
+        {student_oid: not is_proxy_suspected},
+        method="qr",
+        scan_audit={
+            student_oid: {
                 "sessionId": payload.sessionId,
-                "token": payload.token,
-                "latitude": payload.latitude,
-                "longitude": payload.longitude,
                 "distance": dist,
                 "isProxy": is_proxy_suspected,
+                "latitude": payload.latitude,
+                "longitude": payload.longitude,
             }
-        ],
+        },
     )
+    timestamp_iso = datetime.now(timezone.utc).isoformat()
 
     # Need student info for socket event
     student_info = await db.students.find_one({"userId": student_oid})
@@ -1020,8 +950,8 @@ async def confirm_attendance(
                 status_code=400, detail=f"Invalid ObjectId in absent_students: {sid}"
             )
 
-    present_set = set(present_students)
-    absent_set = set(absent_students)
+    present_set = set(present_oids)
+    absent_set = set(absent_oids)
     overlap = present_set.intersection(absent_set)
     if overlap:
         raise HTTPException(
@@ -1050,147 +980,30 @@ async def confirm_attendance(
             detail=f"Students not enrolled in this subject: {', '.join(not_enrolled)}",
         )
 
-    # Kept as a string: the attendance object is returned as JSON to teachers
-    confirmed_by = str(teacher_id)
-
-    att_date = (selected_date or school_today()).isoformat()
-    today = att_date
-
-    # Mark PRESENT students
-    await db.subjects.update_one(
-        {"_id": subject_oid},
-        {
-            "$inc": {
-                "students.$[p].attendance.present": 1,
-                "students.$[p].attendance.total": 1,
-            },
-            "$set": {"students.$[p].attendance.lastMarkedAt": att_date},
-        },
-        array_filters=[
+    date_str = (selected_date or school_today()).isoformat()
+    if payload.preserve_existing_present and absent_set:
+        existing_present_docs = await db.attendance.find(
             {
-                "p.student_id": {"$in": present_oids},
-                "p.attendance.lastMarkedAt": {"$ne": att_date},
-            }
-        ],
-    )
-
-    # Mark ABSENT students
-    await db.subjects.update_one(
-        {"_id": subject_oid},
-        {
-            "$inc": {
-                "students.$[a].attendance.absent": 1,
-                "students.$[a].attendance.total": 1,
+                "subject_id": subject_oid,
+                "date": date_str,
+                "period": 0,
+                "present": True,
+                "student_id": {"$in": list(absent_set)},
             },
-            "$set": {"students.$[a].attendance.lastMarkedAt": att_date},
-        },
-        array_filters=[
-            {
-                "a.student_id": {"$in": absent_oids},
-                "a.attendance.lastMarkedAt": {"$ne": att_date},
-            }
-        ],
-    )
+            {"student_id": 1},
+        ).to_list(length=None)
+        already_present = {doc["student_id"] for doc in existing_present_docs}
+        absent_set = absent_set - already_present
 
-    # Recalculate percentages and record the teacher for all submitted students,
-    # also those already marked today (for example by QR), whose counters stay
-    all_updated_oids = set(present_oids) | set(absent_oids)
-    if all_updated_oids:
-        # Refetch to get updated totals
-        updated_subj = await db.subjects.find_one({"_id": subject_oid}, {"students": 1})
-        if updated_subj and "students" in updated_subj:
-            bulk_ops = []
-            for s in updated_subj["students"]:
-                if s["student_id"] in all_updated_oids:
-                    att = s.get("attendance", {})
-                    total = att.get("total", 0)
-                    present = att.get("present", 0)
-                    percentage = (present / total * 100) if total > 0 else 0.0
-
-                    bulk_ops.append(
-                        UpdateOne(
-                            {
-                                "_id": subject_oid,
-                                "students.student_id": s["student_id"],
-                            },
-                            {
-                                "$set": {
-                                    "students.$.attendance.percentage": percentage,
-                                    "students.$.attendance.lastConfirmedBy": (
-                                        confirmed_by
-                                    ),
-                                }
-                            },
-                        )
-                    )
-            if bulk_ops:
-                await db.subjects.bulk_write(bulk_ops)
-
-    # --- Integration with Optimized Attendance Logs ---
-    # Log the students who are marked PRESENT
-    updated_logs_doc = None
-    if present_oids:
-        from datetime import datetime, UTC
-
-        current_time_iso = datetime.now(UTC).isoformat()
-
-        log_students = []
-        for pid in present_oids:
-            log_students.append(
-                {
-                    "studentId": pid,
-                    "scanTime": current_time_iso,
-                    "method": "Manual_or_Offline_Sync",
-                    "isProxy": False,
-                    "markedBy": teacher_id,
-                }
-            )
-
-        updated_logs_doc = await log_grouped_attendance(
-            subject_id=subject_oid,
-            date_str=today,
-            teacher_id=teacher_id,
-            students=log_students,
+    marks = {**dict.fromkeys(present_set, True), **dict.fromkeys(absent_set, False)}
+    if marks:
+        await record_marks(
+            db,
+            subject_oid,
+            date_str,
+            marks,
+            teacher=teacher_id,
         )
-
-    # Calculate daily totals from the logs if available, otherwise just use curr batch
-    # To be accurate for multiple batches (offline syncs)
-
-    total_present_today = len(present_set)
-
-    # If we have logs, we can get the true count of present students for the day
-    if updated_logs_doc and "students" in updated_logs_doc:
-        unique_present = set(str(s["studentId"]) for s in updated_logs_doc["students"])
-        total_present_today = len(unique_present)
-    else:
-        # Try fetch if logs exist but weren't updated in this call
-        # (e.g. only absent students sent)
-        existing_logs = await db.attendance_logs.find_one(
-            {"subjectId": subject_oid, "date": today}
-        )
-        if existing_logs and "students" in existing_logs:
-            unique_present = set(str(s["studentId"]) for s in existing_logs["students"])
-            total_present_today = len(unique_present)
-
-    # Correctly calculate absent students based on total enrollment
-    # This fixes the issue where offline partial syncs overwrite 'absent' with 0
-    total_enrolled = len(subject.get("students", []))
-    absent_count = max(0, total_enrolled - total_present_today)
-
-    await save_daily_summary(
-        subject_id=subject_oid,
-        teacher_id=teacher_id,
-        record_date=today,
-        present=total_present_today,
-        absent=absent_count,
-    )
-
-    return {
-        "ok": True,
-        "present_updated": len(present_set),
-        "absent_updated": len(absent_set),
-    }
-
     return {
         "ok": True,
         "present_updated": len(present_set),

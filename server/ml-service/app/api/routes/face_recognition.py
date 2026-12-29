@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends
 import time
-import numpy as np
 
 from app.schemas.requests import (
     EncodeFaceRequest,
@@ -28,7 +27,7 @@ from app.core.constants import (
     ERROR_PROCESSING,
 )
 from app.core.security import verify_api_key
-from app.utils.image_validation import validate_and_decode_image, validate_and_decode_image_to_numpy
+from app.utils.image_validation import validate_and_decode_image_to_numpy
 
 from app.ml.face_detector import detect_faces
 from app.ml.face_encoder import get_face_embedding
@@ -45,17 +44,14 @@ router = APIRouter(
 async def encode_face(request: EncodeFaceRequest):
     try:
         # Validate and decode image directly to NumPy array (more efficient)
-        success, _image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-            request.image_base64
+        success, _image_bytes, image_np, error_msg, error_code = (
+            validate_and_decode_image_to_numpy(request.image_base64)
         )
 
         if not success:
             return EncodeFaceResponse(
                 success=False, error=error_msg, error_code=error_code
             )
-
-        # Convert PIL image to numpy array
-        image_np = np.array(image)
 
         faces = detect_faces(image_np)
 
@@ -109,15 +105,12 @@ async def detect_faces_api(request: DetectFacesRequest):
 
     try:
         # Validate and decode image directly to NumPy array (more efficient)
-        success, image_bytes, image_np, error_msg, error_code = validate_and_decode_image_to_numpy(
-            request.image_base64
+        success, _image_bytes, image_np, error_msg, error_code = (
+            validate_and_decode_image_to_numpy(request.image_base64)
         )
 
         if not success:
             return DetectFacesResponse(success=False, error=error_msg)
-
-        # Convert PIL image to numpy array
-        image_np = np.array(image)
 
         faces = detect_faces(image_np)
         h, w, _ = image_np.shape

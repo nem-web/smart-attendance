@@ -73,6 +73,25 @@ describe("Analytics Page", () => {
         { name: "Grade 10A", score: 92 },
       ],
     });
+    it('ends the period on the local day, not the UTC day', async () => {
+        vi.stubEnv('TZ', 'Asia/Kolkata');
+        // 01:30 on 5 January in India
+        vi.useFakeTimers({ now: new Date('2026-01-04T20:00:00Z'), toFake: ['Date'] });
+        try {
+            render(<Analytics />);
+            await waitFor(() =>
+                expect(fetchAttendanceTrend).toHaveBeenLastCalledWith(
+                    expect.objectContaining({ dateTo: '2026-01-05' })
+                )
+            );
+        } finally {
+            vi.useRealTimers();
+            vi.unstubAllEnvs();
+        }
+    });
+
+    it('renders global leaderboard (classes) by default', async () => {
+        render(<Analytics />);
 
     fetchClassRisk.mockResolvedValue({
       data: [{ className: "Grade 11C", attendancePercentage: 60 }],

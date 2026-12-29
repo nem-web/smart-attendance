@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { fetchMyStudentProfile } from "../../api/auth.js";
 import { logout } from "../../api/auth.js";
+import { updateOfflineSession } from "../../utils/offlineStorage";
 import LogoutConfirmDialog from "../../components/LogoutConfirmDialog.jsx";
 import {
   fetchAvailableSubjects,
@@ -21,6 +22,7 @@ import {
   Fingerprint
 } from "lucide-react";
 import StudentNavigation from "../components/StudentNavigation";
+import PushReminderCard from "../components/PushReminderCard";
 import ProfileSkeleton from "../components/ProfileSkeleton";
 import { useNavigate } from "react-router-dom";
 import { uploadFaceImage } from "../../api/students";
@@ -105,13 +107,29 @@ export default function StudentProfile() {
     },
   });
 
-  // Calculate data outside of conditional rendering
+  // Calculate profile data outside conditional rendering
   const img = data?.image_url;
-  const subjectsData = mySubjects ||  [];
-  const totalPresent =  subjectsData.reduce((acc, sub) => acc + (sub.attended || 0), 0);
-  const totalClasses = subjectsData.reduce((acc, sub) => acc + (sub.total || 0), 0);
-  const overallPercentage = totalClasses > 0 ? (totalPresent / totalClasses) * 100 : 0;
-  const isOverallOnTrack = overallPercentage >= 75;
+  const subjectsData = mySubjects || [];
+
+  // Use the profile attendance summary as the single source for this card.
+  const attendance = data?.attendance;
+  const totalPresent = attendance?.present;
+  const totalClasses = attendance?.total_classes;
+
+  const hasAttendanceSummary =
+    Number.isInteger(totalPresent) &&
+    Number.isInteger(totalClasses) &&
+    totalPresent >= 0 &&
+    totalClasses >= 0 &&
+    totalPresent <= totalClasses;
+
+  const hasRecordedClasses = hasAttendanceSummary && totalClasses > 0;
+
+  const overallPercentage = hasRecordedClasses
+    ? (totalPresent / totalClasses) * 100
+    : null;
+
+  const isOverallOnTrack = hasRecordedClasses && overallPercentage >= 75;
 
   return (
     <div className="min-h-screen bg-[var(--bg-primary)] flex flex-col md:flex-row font-sans text-[var(--text-main)]">
@@ -120,7 +138,6 @@ export default function StudentProfile() {
 
       {/* 2. Main Content */}
       <main className="flex-1 md:ml-64 p-6 md:p-8 pb-24 md:pb-8 animate-in fade-in duration-500 relative">
-        
         {/* Language Switcher */}
         <div className="absolute top-6 right-6 z-10">
           <div className="flex gap-2 items-center bg-[var(--bg-card)] px-3 py-1.5 rounded-full border border-[var(--border-color)] shadow-sm">
@@ -174,7 +191,6 @@ export default function StudentProfile() {
         ) : (
           // Data loaded successfully - Render profile content
           <div className="max-w-3xl mx-auto space-y-6">
-            
             {/* Header */}
             <div className="flex items-center gap-3 mb-4">
               <button
@@ -218,11 +234,11 @@ export default function StudentProfile() {
                   <div className="flex flex-col sm:flex-row justify-between items-center sm:items-start">
                     <div>
                       <h3 className="text-xl font-bold text-[var(--text-main)]">
-                        {data.name || "John"}
+                        {data.name?.trim() || "N/A"}
                       </h3>
                       <div className="flex items-center justify-center sm:justify-start gap-2 mt-1">
                         <span className="bg-[var(--action-info-bg)] text-[var(--text-on-primary)] text-[10px] font-bold px-2 py-0.5 rounded">
-                          {t("profile.roll_no")}: {data.roll || "21CS045"}
+                          {t("profile.roll_no")}: {data.roll?.trim() || "N/A"}
                         </span>
                       </div>
                     </div>
@@ -238,7 +254,7 @@ export default function StudentProfile() {
                         {t("profile.year")}:
                       </span>
                       <span className="font-medium text-[var(--text-main)]">
-                        {data.year || "1st"}
+                        {data.year?.trim() || "N/A"}
                       </span>
                     </div>
                     <div className="flex items-center gap-1">
@@ -246,7 +262,7 @@ export default function StudentProfile() {
                         {t("profile.branch")}:
                       </span>
                       <span className="font-medium text-[var(--text-main)]">
-                        {(data?.branch ?? "N/A").toUpperCase()}
+                        {data?.branch?.trim()?.toUpperCase() || "N/A"}
                       </span>
                     </div>
                     <div className="flex items-center gap-1">
@@ -254,7 +270,7 @@ export default function StudentProfile() {
                         {t("profile.email")}:
                       </span>
                       <span className="font-medium text-[var(--text-main)]">
-                        {data.email || "ananya@example.edu"}
+                        {data.email?.trim() || "N/A"}
                       </span>
                     </div>
                   </div>
@@ -271,7 +287,7 @@ export default function StudentProfile() {
               onChange={(e) => {
                 const file = e.target.files[0];
                 if (!file) return;
-                
+
                 // Validate file size (5MB max)
                 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
                 if (file.size > MAX_FILE_SIZE) {
@@ -279,7 +295,7 @@ export default function StudentProfile() {
                   e.target.value = ""; // Reset input
                   return;
                 }
-                
+
                 // Validate file type
                 const allowedTypes = ["image/jpeg", "image/png", "image/jpg"];
                 if (!allowedTypes.includes(file.type)) {
@@ -287,11 +303,11 @@ export default function StudentProfile() {
                   e.target.value = ""; // Reset input
                   return;
                 }
-                
+
                 // Validate image dimensions
                 const img = new Image();
                 const objectUrl = URL.createObjectURL(file);
-                
+
                 img.onload = () => {
                   URL.revokeObjectURL(objectUrl); // Clean up memory
                   const MAX_DIMENSION = 4096;
@@ -300,17 +316,17 @@ export default function StudentProfile() {
                     e.target.value = ""; // Reset input
                     return;
                   }
-                  
+
                   // All validations passed, upload the file
                   uploadMutation.mutate(file);
                 };
-                
+
                 img.onerror = () => {
                   URL.revokeObjectURL(objectUrl); // Clean up memory
                   toast.error(t("profile.face_image.error_load"));
                   e.target.value = ""; // Reset input
                 };
-                
+
                 img.src = objectUrl;
               }}
             />
@@ -344,54 +360,60 @@ export default function StudentProfile() {
 
             {/* Card: Biometric/Device Registration */}
             <div className="bg-[var(--bg-card)] rounded-2xl border border-[var(--border-color)] shadow-sm p-6 space-y-4">
-               <div>
-                  <h4 className="text-base font-bold text-[var(--text-main)]">
-                    {t("profile.biometric_auth")}
-                  </h4>
-                  <p className="text-xs text-[var(--text-body)]/80 mt-1 max-w-md leading-relaxed">
-                    Register your device (Fingerprint, FaceID, or Windows Hello) for fast, secure attendance marking.
-                  </p>
-               </div>
-               
-               <div>
-                 {data.webauthn_credentials && data.webauthn_credentials.length > 0 ? (
-                   <div className="flex flex-col gap-3">
-                     <div className="flex items-center gap-2 p-3 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
-                        <CheckCircle size={18} className="text-emerald-500" />
-                        <span className="text-sm font-semibold">Device Registered</span>
-                        <span className="text-xs ml-auto text-emerald-600/80 bg-white px-2 py-0.5 rounded-full border border-emerald-100">
-                          {data.webauthn_credentials.length} key(s)
-                        </span>
-                     </div>
-                     <button
-                        onClick={handleRegisterDevice}
-                        disabled={registeringDevice}
-                        className="text-sm text-[var(--text-body)] hover:text-[var(--primary)] font-medium flex items-center gap-2 transition ml-1"
-                     >
-                        <Plus size={14} /> Add another device
-                     </button>
-                   </div>
-                 ) : (
+              <div>
+                <h4 className="text-base font-bold text-[var(--text-main)]">
+                  {t("profile.biometric_auth")}
+                </h4>
+                <p className="text-xs text-[var(--text-body)]/80 mt-1 max-w-md leading-relaxed">
+                  Register your device (Fingerprint, FaceID, or Windows Hello)
+                  for fast, secure attendance marking.
+                </p>
+              </div>
+
+              <div>
+                {data.webauthn_credentials &&
+                data.webauthn_credentials.length > 0 ? (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-center gap-2 p-3 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg">
+                      <CheckCircle size={18} className="text-emerald-500" />
+                      <span className="text-sm font-semibold">
+                        Device Registered
+                      </span>
+                      <span className="text-xs ml-auto text-emerald-600/80 bg-white px-2 py-0.5 rounded-full border border-emerald-100">
+                        {data.webauthn_credentials.length} key(s)
+                      </span>
+                    </div>
                     <button
-                        onClick={handleRegisterDevice}
-                        disabled={registeringDevice}
-                        className="bg-[var(--action-info-bg)] hover:bg-[var(--action-info-hover)] active:scale-95 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-sm shadow-[var(--primary)]/20"
+                      onClick={handleRegisterDevice}
+                      disabled={registeringDevice}
+                      className="text-sm text-[var(--text-body)] hover:text-[var(--primary)] font-medium flex items-center gap-2 transition ml-1"
                     >
-                        {registeringDevice ? (
-                          <>
-                             <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
-                             <span>Registering...</span>
-                          </>
-                        ) : (
-                          <>
-                             <Fingerprint size={18} />
-                             <span>Register Biometrics</span>
-                          </>
-                        )}
+                      <Plus size={14} /> Add another device
                     </button>
-                 )}
-               </div>
+                  </div>
+                ) : (
+                  <button
+                    onClick={handleRegisterDevice}
+                    disabled={registeringDevice}
+                    className="bg-[var(--action-info-bg)] hover:bg-[var(--action-info-hover)] active:scale-95 text-white text-sm font-medium px-4 py-2.5 rounded-xl transition flex items-center gap-2 shadow-sm shadow-[var(--primary)]/20"
+                  >
+                    {registeringDevice ? (
+                      <>
+                        <div className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"></div>
+                        <span>Registering...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Fingerprint size={18} />
+                        <span>Register Biometrics</span>
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
             </div>
+
+            <PushReminderCard />
 
             {/* Card 2: Face Image Upload */}
             <div className="bg-[var(--bg-card)] rounded-2xl border border-[var(--border-color)] shadow-sm p-6 space-y-4">
@@ -451,7 +473,9 @@ export default function StudentProfile() {
                     {t("profile.summary.overall")}
                   </span>
                   <span className="font-bold text-[var(--text-main)] text-lg">
-                    {data?.attendance?.percentage ?? "0%"}
+                    {hasRecordedClasses
+                      ? `${overallPercentage.toFixed(2)}%`
+                      : "N/A"}
                   </span>
                 </div>
                 <div className="h-3 w-full bg-[var(--bg-secondary)] rounded-full overflow-hidden">
@@ -461,7 +485,9 @@ export default function StudentProfile() {
                         ? "bg-[var(--success)]"
                         : "bg-[var(--danger)]"
                     }`}
-                    style={{ width: `${Math.min(100, overallPercentage)}%` }}
+                    style={{
+                      width: `${Math.min(100, overallPercentage ?? 0)}%`,
+                    }}
                   ></div>
                 </div>
               </div>
@@ -472,7 +498,7 @@ export default function StudentProfile() {
                     {t("profile.summary.attended")}
                   </p>
                   <p className="text-xl font-bold text-[var(--text-main)] mt-1">
-                    {data?.attendance?.present ?? 0}
+                    {hasAttendanceSummary ? totalPresent : "N/A"}
                   </p>
                 </div>
                 <div>
@@ -480,26 +506,29 @@ export default function StudentProfile() {
                     {t("profile.summary.total")}
                   </p>
                   <p className="text-xl font-bold text-[var(--text-main)] mt-1">
-                    {(data?.attendance?.present ?? 0) +
-                      (data?.attendance?.absent ?? 0)}
+                    {hasAttendanceSummary ? totalClasses : "N/A"}
                   </p>
                 </div>
               </div>
 
               <div
                 className={`px-4 py-3 rounded-xl flex items-center gap-2 text-sm font-bold shadow-sm ${
-                  isOverallOnTrack
-                    ? "bg-[var(--success)] text-[var(--text-on-primary)]"
-                    : "bg-[var(--danger)] text-[var(--text-on-primary)]"
+                  !hasAttendanceSummary || !hasRecordedClasses
+                    ? "bg-[var(--bg-secondary)] text-[var(--text-body)]"
+                    : isOverallOnTrack
+                      ? "bg-[var(--success)] text-[var(--text-on-primary)]"
+                      : "bg-[var(--danger)] text-[var(--text-on-primary)]"
                 }`}
               >
-                <CheckCircle
-                  size={18}
-                  className="text-[var(--text-on-primary)]"
-                />
-                {isOverallOnTrack
-                  ? t("profile.summary.on_track")
-                  : t("profile.summary.off_track")}
+                {hasRecordedClasses && <CheckCircle size={18} />}
+
+                {!hasAttendanceSummary
+                  ? "Attendance data unavailable"
+                  : !hasRecordedClasses
+                    ? "No attendance recorded"
+                    : isOverallOnTrack
+                      ? t("profile.summary.on_track")
+                      : t("profile.summary.off_track")}
               </div>
             </div>
 
@@ -533,7 +562,7 @@ export default function StudentProfile() {
                       subject={sub}
                       onDelete={(id) => {
                         const ok = window.confirm(
-                          `Delete subject ${sub.name}?`
+                          `Delete subject ${sub.name}?`,
                         );
                         if (ok) deleteMutation.mutate(id);
                       }}
@@ -555,7 +584,7 @@ export default function StudentProfile() {
                 </div>
               )}
             </div>
-            
+
             {/* Modal for Adding Subjects */}
             {open && (
               <div className="fixed inset-0 bg-[var(--overlay)] flex items-center justify-center z-50">
@@ -575,7 +604,9 @@ export default function StudentProfile() {
                       </button>
                     ))}
                     {(!availableSubjects || availableSubjects.length === 0) && (
-                         <p className="text-sm text-[var(--text-body)] text-center">No new subjects available.</p>
+                      <p className="text-sm text-[var(--text-body)] text-center">
+                        No new subjects available.
+                      </p>
                     )}
                   </div>
 
@@ -589,38 +620,39 @@ export default function StudentProfile() {
               </div>
             )}
             <div className="block pb-4 md:hidden">
-  <div
-    className="flex justify-center gap-2 items-center px-12 py-1 rounded-2xl cursor-pointer"
-    onClick={() => setLogoutOpen(true)}
-  >
-    <span className="text-red-500">
-      {t("profile.logout")}
-    </span>
-    <LogOut
-      className="text-[var(--danger)] transition-colors"
-      size={24}
-    />
-  </div>
-</div>
+              <div
+                className="flex justify-center gap-2 items-center px-12 py-1 rounded-2xl cursor-pointer"
+                onClick={() => setLogoutOpen(true)}
+              >
+                <span className="text-red-500">{t("profile.logout")}</span>
+                <LogOut
+                  className="text-[var(--danger)] transition-colors"
+                  size={24}
+                />
+              </div>
+            </div>
 
-<LogoutConfirmDialog
-  isOpen={isLogoutOpen}
-  onClose={() => setLogoutOpen(false)}
-  onConfirm={async () => {
-    try {
-      // 1. Notify backend to update the last_logout_time
-      await logout();
-    } catch (error) {
-      console.error("Logout API failed, forcing local logout", error);
-    } finally {
-      // 2. Always clear local storage and redirect
-      localStorage.removeItem("user");
-      localStorage.removeItem("token");
-      navigate("/");
-    }
-  }}
-/>
-             
+            <LogoutConfirmDialog
+              isOpen={isLogoutOpen}
+              onClose={() => setLogoutOpen(false)}
+              onConfirm={async () => {
+                try {
+                  // 1. Notify backend to update the last_logout_time
+                  await logout();
+                } catch (error) {
+                  console.error(
+                    "Logout API failed, forcing local logout",
+                    error,
+                  );
+                } finally {
+                  // 2. Always clear local storage and redirect
+                  localStorage.removeItem("user");
+                  localStorage.removeItem("token");
+                  updateOfflineSession();
+                  navigate("/");
+                }
+              }}
+            />
           </div>
         )}
       </main>

@@ -151,12 +151,12 @@ async def api_get_student_profile(
 @router.post("/me/face-image")
 async def upload_image_url(
     request: Request,
-    file: UploadFile = File(...), 
-    current_user: dict = Depends(get_current_user)
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user),
 ):
     """
     Upload and register student face image with comprehensive security validation.
-    
+
     Security features:
     - Rate limiting (20 uploads per hour per user)
     - Magic number validation (file signature verification)
@@ -169,30 +169,28 @@ async def upload_image_url(
         raise HTTPException(status_code=403, detail="Not a student")
 
     user_id = current_user["id"]
-    
+
     # 1. Enforce rate limiting
     await enforce_upload_rate_limit(
-        user_id=user_id,
-        operation="face_image_upload",
-        request=request
+        user_id=user_id, operation="face_image_upload", request=request
     )
-    
+
     # 2. Comprehensive file validation and security processing
     try:
         validation_result = await file_validator.validate_upload_file(
             file=file,
             max_size=5 * 1024 * 1024,  # 5MB
-            strip_metadata=True
+            strip_metadata=True,
         )
     except HTTPException:
         raise
     except Exception as e:
         logger.error(f"File validation error for user {user_id}: {e}")
         raise HTTPException(
-            status_code=400, 
-            detail="File validation failed. Please try with a different image."
+            status_code=400,
+            detail="File validation failed. Please try with a different image.",
         )
-    
+
     # 3. Log security validation results
     logger.info(
         f"File upload validation passed for user {user_id}: "
@@ -201,9 +199,9 @@ async def upload_image_url(
         f"mime_type={validation_result['mime_type']}, "
         f"hash={validation_result['hash'][:16]}..."
     )
-    
+
     # 4. Use processed (metadata-stripped) content
-    processed_content = validation_result['content']
+    processed_content = validation_result["content"]
     image_base64 = base64.b64encode(processed_content).decode("utf-8")
 
     student_user_id = ObjectId(user_id)
@@ -271,23 +269,22 @@ async def upload_image_url(
             # Additional security options
             invalidate=True,  # Invalidate CDN cache
             quality="auto:good",  # Optimize quality
-            fetch_format="auto"  # Auto-optimize format
+            fetch_format="auto",  # Auto-optimize format
         )
-        
+
         image_url = upload_result.get("secure_url")
-        
+
         # Log successful upload
         logger.info(
             f"Face image uploaded successfully for user {user_id}: "
             f"cloudinary_id={upload_result.get('public_id')}, "
             f"url={image_url}"
         )
-        
+
     except Exception as e:
         logger.error(f"Cloudinary upload failed for user {user_id}: {e}")
         raise HTTPException(
-            status_code=500, 
-            detail="Image upload failed. Please try again later."
+            status_code=500, detail="Image upload failed. Please try again later."
         )
 
     # 7. Store image_url + embeddings with audit trail
@@ -296,30 +293,29 @@ async def upload_image_url(
             {"userId": student_user_id},
             {
                 "$set": {
-                    "image_url": image_url, 
+                    "image_url": image_url,
                     "verified": True,
                     "last_face_update": datetime.now(timezone.utc),
-                    "face_image_hash": validation_result['hash']
+                    "face_image_hash": validation_result["hash"],
                 },
                 "$push": {"face_embeddings": embedding},
             },
         )
-        
+
         if update_result.modified_count == 0:
             logger.warning(f"No student record updated for user {user_id}")
-            
+
     except Exception as e:
         logger.error(f"Database update failed for user {user_id}: {e}")
         raise HTTPException(
-            status_code=500,
-            detail="Failed to save face data. Please try again."
+            status_code=500, detail="Failed to save face data. Please try again."
         )
 
     return {
         "message": "Photo uploaded and face registered successfully",
         "image_url": image_url,
-        "file_hash": validation_result['hash'][:16],  # Partial hash for verification
-        "processed_size": len(processed_content)
+        "file_hash": validation_result["hash"][:16],  # Partial hash for verification
+        "processed_size": len(processed_content),
     }
 
 

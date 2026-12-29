@@ -1,15 +1,15 @@
-import os
 import pytest
-
-@pytest.fixture(autouse=True)
-def setup_jwt_secret(monkeypatch):
-    monkeypatch.setenv("JWT_SECRET", "test-secret-key-123")
-
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from starlette.testclient import TestClient
 
 from app.middleware.security import SecurityHeadersMiddleware
+
+
+@pytest.fixture(autouse=True)
+def setup_jwt_secret(monkeypatch):
+    monkeypatch.setenv("JWT_SECRET", "test-secret-key-123")
+
 
 REQUIRED_HEADERS = {
     "Strict-Transport-Security": "max-age=63072000; includeSubDomains",

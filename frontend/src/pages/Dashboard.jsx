@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import axios from "axios";
 import {
   Download,
   Play,
@@ -25,6 +24,7 @@ import { fetchDashboardStats, fetchAttendanceTrend } from "../api/analytics";
 import StartAttendanceModal from "../components/attendance/StartAttendanceModal";
 import { exportCombinedReport } from "../api/teacher";
 import { toast } from "react-hot-toast";
+import { useMlReadiness } from "../hooks/useMlReadiness";
 
 export default function Dashboard() {
   const { t } = useTranslation();
@@ -33,7 +33,12 @@ export default function Dashboard() {
     return data ? JSON.parse(data) : null;
   });
   const [showAttendanceModal, setShowAttendanceModal] = useState(false);
-  const [mlStatus, setMlStatus] = useState("checking"); // checking, ready, waking-up
+  const {
+    status: mlStatus,
+    attempt: mlAttempt,
+    maxRetries: mlMaxRetries,
+    retry: retryMlReadiness,
+  } = useMlReadiness();
   const [todayClasses, setTodayClasses] = useState([]);
   const [loadingSchedule, setLoadingSchedule] = useState(true);
   const [dashboardStats, setDashboardStats] = useState(null);
@@ -60,40 +65,6 @@ export default function Dashboard() {
     loadStats();
   }, []);
 
-  useEffect(() => {
-    const checkMlService = async () => {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => {
-        setMlStatus("waking-up");
-      }, 10000); // If pending for > 10s, it's likely waking up
-
-      try {
-        const response = await axios.get(import.meta.env.VITE_ML_SERVICE_URL, {
-          signal: controller.signal
-        });
-
-        clearTimeout(timeoutId);
-
-        if (response.status === 200) {
-          setMlStatus("ready");
-        }
-      } catch {
-        clearTimeout(timeoutId);
-        // If it fails, assume it's waking up or down. 
-        // Render free tier might just timeout the first request or return 502 temporarily.
-        setMlStatus("waking-up");
-      }
-    };
-
-    // Initial check
-    checkMlService();
-
-    // Poll every 30 seconds
-    const interval = setInterval(checkMlService, 30000);
-
-    return () => clearInterval(interval);
-  }, []);
-
   // Fetch today's schedule
   useEffect(() => {
     const fetchSchedule = async () => {
@@ -114,19 +85,8 @@ export default function Dashboard() {
   useEffect(() => {
     const loadTrendData = async () => {
       try {
-        const today = new Date();
-        const firstDay = new Date(today);
-        const day = today.getDay();
-        const diff = today.getDate() - day + (day === 0 ? -6 : 1); // Adjust when day is Sunday
-        firstDay.setDate(diff); // Monday
-        
-        const lastDay = new Date(firstDay);
-        lastDay.setDate(firstDay.getDate() + 6); // Sunday
-
-        const trend = await fetchAttendanceTrend({
-          dateFrom: firstDay.toISOString().split('T')[0],
-          dateTo: lastDay.toISOString().split('T')[0]
-        });
+        // Without dates the server uses the current week at the school
+        const trend = await fetchAttendanceTrend();
 
         // Map backend data to recharts specific format if needed
         const formattedData = (trend.data || []).map(item => {
@@ -306,12 +266,44 @@ export default function Dashboard() {
             {t('dashboard.status.ready')}
           </span>
         );
-      case "waking-up":
+      case "warming-up":
         return (
           <span className="text-xs font-medium text-[var(--warning)] bg-[var(--warning)]/10 px-2 py-1 rounded flex items-center gap-1">
-            <AlertTriangle size={12} />
+            <Loader2 size={12} className="animate-spin" />
             {t('dashboard.status.waking_up')}
           </span>
+        );
+      case "retrying":
+        return (
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-[var(--warning)] bg-[var(--warning)]/10 px-2 py-1 rounded flex items-center gap-1">
+              <AlertTriangle size={12} />
+              {t('dashboard.status.retrying', { attempt: mlAttempt, max: mlMaxRetries })}
+            </span>
+            <button
+              type="button"
+              onClick={retryMlReadiness}
+              className="text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer"
+            >
+              {t('dashboard.status.retry')}
+            </button>
+          </div>
+        );
+      case "unavailable":
+        return (
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium text-[var(--danger)] bg-[var(--danger)]/10 px-2 py-1 rounded flex items-center gap-1">
+              <AlertTriangle size={12} />
+              {t('dashboard.status.unavailable')}
+            </span>
+            <button
+              type="button"
+              onClick={retryMlReadiness}
+              className="text-xs font-medium text-[var(--primary)] hover:underline cursor-pointer"
+            >
+              {t('dashboard.status.retry')}
+            </button>
+          </div>
         );
       case "checking":
       default:

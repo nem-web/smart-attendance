@@ -3,17 +3,19 @@ from typing import List, Optional
 from pydantic import BaseModel
 from uuid import uuid4
 import re
-from pydantic import BaseModel, field_validator, model_validator
+from bson import ObjectId
+from bson.errors import InvalidId
+from pydantic import field_validator, model_validator
 from app.services.schedule_service import CANONICAL_DAYS
 
 from app.api.deps import get_current_teacher
 from app.services import attendance_daily, schedule_service
 from app.db.mongo import db
-from app.db.subjects_repo import get_subjects_by_ids
 from app.utils.school_time import school_today
 
 router = APIRouter(prefix="/schedule", tags=["schedule"])
 TIME_PATTERN = re.compile(r"^([01][0-9]|2[0-3]):[0-5][0-9]$", re.ASCII)
+
 
 # Response Models
 class ClassPeriod(BaseModel):
@@ -38,6 +40,7 @@ class AddSlotRequest(BaseModel):
     end_time: str
     room: Optional[str] = None
     slot: int = 0
+
     # Optional tracked or other metadata, sticking to core Requirement
     @field_validator("day")
     @classmethod
@@ -52,7 +55,9 @@ class AddSlotRequest(BaseModel):
     @classmethod
     def validate_time_format(cls, value: str) -> str:
         if not TIME_PATTERN.fullmatch(value):
-            raise ValueError(f"Invalid time '{value}'. Must be in 24-hour HH:MM format.")
+            raise ValueError(
+                f"Invalid time '{value}'. Must be in 24-hour HH:MM format."
+            )
         return value
 
     @model_validator(mode="after")
@@ -81,11 +86,16 @@ async def add_schedule_slot(
         )
     teacher_id = str(teacher.get("userId"))
 
-    # Verify subject exists via repo (optional but good practice)
-    # We need subject name to store in the schedule doc?
-    # If the schedule doc already exists, we might not strictly need it
-    # if we assume consistency.
-    # But if we create a NEW schedule doc, we should probably have it.
+    try:
+        subject_oid = ObjectId(request.subject_id)
+    except InvalidId:
+        raise HTTPException(status_code=400, detail="Invalid subject ID")
+
+    subject = await db.subjects.find_one({"_id": subject_oid})
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found")
+    if teacher.get("userId") not in subject.get("professor_ids", []):
+        raise HTTPException(status_code=403, detail="Not authorized for this subject")
 
     # Check if schedule doc exists for this subject
     schedule_doc = await db["schedules"].find_one(
@@ -93,18 +103,10 @@ async def add_schedule_slot(
     )
 
     if not schedule_doc:
-        # Fetch subject details to populate subject_name
-        # Assuming subjects collection has name?
-        # Using get_subjects_by_ids([request.subject_id])
-        subjects = await get_subjects_by_ids([request.subject_id])
-        if not subjects:
-            raise HTTPException(status_code=404, detail="Subject not found")
-        subject_name = subjects[0].get("name")
-
         new_doc = {
             "subject_id": request.subject_id,
             "teacher_id": teacher_id,
-            "subject_name": subject_name,
+            "subject_name": subject.get("name"),
             "weekly_schedule": [],
         }
         await db["schedules"].insert_one(new_doc)

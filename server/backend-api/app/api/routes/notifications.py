@@ -13,7 +13,10 @@ from ...schemas.notifications import (
     SendCustomMessageRequest,
     BulkEmailResponse,
     EmailStatsResponse,
+    PushSubscriptionRequest,
+    PushUnsubscribeRequest,
 )
+from ...services import push_service
 from ...services.notification_service import NotificationService
 from ...core.security import get_current_user
 from ...db.mongo import db
@@ -114,6 +117,8 @@ async def send_assignment_reminders(
     teacher_id = str(current_user["id"])
     teacher_name = payload.teacher_name or current_user.get("name", "Your Teacher")
 
+    push_service.dispatch(payload.student_emails, "assignment")
+
     # Send reminders
     result = await NotificationService.send_assignment_reminders(
         student_emails=payload.student_emails,
@@ -143,6 +148,8 @@ async def send_exam_alerts(
         )
 
     teacher_id = str(current_user["id"])
+
+    push_service.dispatch(payload.student_emails, "exam")
 
     # Send alerts
     result = await NotificationService.send_exam_alerts(
@@ -233,6 +240,49 @@ async def check_duplicate_email(
     )
 
     return {"is_duplicate": is_duplicate}
+
+
+# ============================================
+# WEB PUSH SUBSCRIPTIONS
+# ============================================
+
+
+@router.get("/push/public-key")
+async def get_push_public_key(current_user: dict = Depends(get_current_user)):
+    """The VAPID public key a browser needs to subscribe."""
+    if not push_service.is_configured():
+        raise HTTPException(status_code=503, detail="Push is not set up")
+
+    return {"public_key": push_service.VAPID_PUBLIC_KEY}
+
+
+@router.post("/push/subscription", status_code=201)
+async def subscribe_to_push(
+    payload: PushSubscriptionRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Save this browser's push subscription for the current user."""
+    if not push_service.is_allowed_endpoint(payload.endpoint):
+        raise HTTPException(status_code=400, detail="Unsupported push endpoint")
+
+    await push_service.save_subscription(
+        current_user["id"], payload.endpoint, payload.keys.model_dump()
+    )
+
+    return {"message": "Subscribed"}
+
+
+@router.delete("/push/subscription")
+async def unsubscribe_from_push(
+    payload: PushUnsubscribeRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Remove one of the current user's push subscriptions."""
+    removed = await push_service.delete_subscription(
+        current_user["id"], payload.endpoint
+    )
+
+    return {"removed": removed}
 
 
 # ============================================

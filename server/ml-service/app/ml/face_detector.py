@@ -1,4 +1,6 @@
 import os
+import threading
+import time
 import cv2
 import mediapipe as mp
 import numpy as np
@@ -7,14 +9,16 @@ from mediapipe.tasks.python import vision
 
 MIN_FACE_AREA_RATIO = 0.04
 NUM_JITTERS = 3
+WARMUP_IMAGE_SIZE = 160
 
 # Use absolute path resolution to ensure it works in Docker and all environments
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 model_path = os.path.join(BASE_DIR, "blaze_face_short_range.tflite")
 
-# Lazy-initialized detector — created on first use to avoid import-time crash
-# if the model file has not yet been downloaded.
+# Lazy-initialized detector — guarded by a lock so concurrent requests or
+# startup warm-up never allocate duplicate model instances in memory.
 _detector = None
+_detector_lock = threading.Lock()
 
 
 def _check_model_exists():
@@ -27,19 +31,52 @@ def _check_model_exists():
         )
 
 
+def is_detector_loaded() -> bool:
+    """Return True if the MediaPipe face detector singleton is initialized."""
+    return _detector is not None
+
+
 def _get_detector():
     global _detector
     if _detector is None:
-        # Check if model file exists before loading
-        _check_model_exists()
-        base_options = python.BaseOptions(model_asset_path=model_path)
-        options = vision.FaceDetectorOptions(
-            base_options=base_options,
-            running_mode=vision.RunningMode.IMAGE,
-            min_detection_confidence=0.6,
-        )
-        _detector = vision.FaceDetector.create_from_options(options)
+        with _detector_lock:
+            if _detector is None:
+                # Check if model file exists before loading
+                _check_model_exists()
+                base_options = python.BaseOptions(model_asset_path=model_path)
+                options = vision.FaceDetectorOptions(
+                    base_options=base_options,
+                    running_mode=vision.RunningMode.IMAGE,
+                    min_detection_confidence=0.6,
+                )
+                _detector = vision.FaceDetector.create_from_options(options)
     return _detector
+
+
+def warmup_detector() -> dict[str, float]:
+    """Initialize the face detector and execute a single synthetic inference.
+
+    Uses a tiny blank RGB buffer (no real user data) so MediaPipe allocates
+    runtime buffers during startup instead of on the first attendance request.
+    """
+    total_start = time.perf_counter()
+
+    load_start = time.perf_counter()
+    detector = _get_detector()
+    load_ms = (time.perf_counter() - load_start) * 1000.0
+
+    warmup_start = time.perf_counter()
+    blank_rgb = np.zeros((WARMUP_IMAGE_SIZE, WARMUP_IMAGE_SIZE, 3), dtype=np.uint8)
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=blank_rgb)
+    detector.detect(mp_image)
+    warmup_ms = (time.perf_counter() - warmup_start) * 1000.0
+
+    total_ms = (time.perf_counter() - total_start) * 1000.0
+    return {
+        "load_ms": round(load_ms, 2),
+        "warmup_ms": round(warmup_ms, 2),
+        "total_ms": round(total_ms, 2),
+    }
 
 
 def detect_faces(image: np.ndarray) -> list[tuple[int, int, int, int]]:

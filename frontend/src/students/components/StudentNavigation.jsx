@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import PropTypes from "prop-types";
 import EnhancedThemeToggle from "../../components/EnhancedThemeToggle";
 import { logout } from "../../api/auth.js";
+import { updateOfflineSession } from "../../utils/offlineStorage";
 
 function DesktopItem({ icon: Icon, label, active, path }) {
   return (
@@ -124,6 +125,7 @@ export default function StudentNavigation({ activePage = "home" }) {
                     // Always clear local storage and redirect, even if API fails
                     localStorage.removeItem("user");
                     localStorage.removeItem("token");
+                    updateOfflineSession();
                     navigate("/");
                   }
                 }}

@@ -413,12 +413,44 @@ CLOUDINARY_CLOUD_NAME=your-cloudinary-cloud-name
 CLOUDINARY_API_KEY=your-cloudinary-api-key
 CLOUDINARY_API_SECRET=your-cloudinary-api-secret
 
+# Web Push (optional, see "Web Push reminders" below)
+VAPID_PUBLIC_KEY=your-vapid-public-key
+VAPID_PRIVATE_KEY=your-vapid-private-key
+VAPID_SUBJECT=mailto:admin@your-domain.com
+
 # Demo User Credentials (for testing)
 TEACHER_EMAIL=teacher@gmail.com
 TEACHER_PASSWORD=teacher123
 STUDENT_EMAIL=student@gmail.com
 STUDENT_PASSWORD=student123
 ```
+
+#### Web Push reminders
+
+Students can turn on push reminders on their profile page. Assignment reminders and exam alerts are then pushed to their browser, even when the app is closed. Notifications carry no names or attendance data.
+
+Generate one key pair per environment and keep the private key secret:
+
+```bash
+npx web-push generate-vapid-keys
+```
+
+Set the three `VAPID_` variables on the backend, with a `mailto:` or `https:` contact as `VAPID_SUBJECT`. Push stays off until all three are set.
+
+Browser limits:
+
+- Needs HTTPS (or `localhost`) and a production build (`npm run build && npm run preview`). The dev server registers no service worker.
+- Works in current Chrome, Edge and Firefox, and in Safari 16 or newer on macOS.
+- On iPhone and iPad (16.4 or newer), it works only after adding the app to the Home Screen.
+- The push service decides when a message arrives. Undelivered messages expire after 24 hours.
+
+Staging check (do not paste keys or subscription endpoints into issues or logs):
+
+1. Set the three variables on the staging backend and restart it.
+2. Sign in as a test student, open the profile page and turn on push reminders.
+3. Close the app. As a test teacher, send an assignment reminder to that student.
+4. A generic notification appears. Clicking it opens the app.
+5. Turn reminders off (or log out), send again, and check that nothing arrives.
 
 #### ML Service (.env)
 

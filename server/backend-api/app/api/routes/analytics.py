@@ -59,7 +59,9 @@ async def _verify_teacher_class_access(
 # -------------------------------------------------------------------------
 
 
-async def _get_attendance_totals(db, subject_ids, start_date: date, end_date: date) -> dict:
+async def _get_attendance_totals(
+    db, subject_ids, start_date: date, end_date: date
+) -> dict:
     totals = {"present": 0, "absent": 0, "late": 0, "total": 0}
     if not subject_ids or end_date < start_date:
         return totals
@@ -85,10 +87,42 @@ async def _get_attendance_totals(db, subject_ids, start_date: date, end_date: da
         {
             "$group": {
                 "_id": None,
-                "present": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.present"}, "$daily_entries.v.present", 0]}},
-                "absent": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.absent"}, "$daily_entries.v.absent", 0]}},
-                "late": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.late"}, "$daily_entries.v.late", 0]}},
-                "total": {"$sum": {"$cond": [{"$isNumber": "$daily_entries.v.total"}, "$daily_entries.v.total", 0]}},
+                "present": {
+                    "$sum": {
+                        "$cond": [
+                            {"$isNumber": "$daily_entries.v.present"},
+                            "$daily_entries.v.present",
+                            0,
+                        ]
+                    }
+                },
+                "absent": {
+                    "$sum": {
+                        "$cond": [
+                            {"$isNumber": "$daily_entries.v.absent"},
+                            "$daily_entries.v.absent",
+                            0,
+                        ]
+                    }
+                },
+                "late": {
+                    "$sum": {
+                        "$cond": [
+                            {"$isNumber": "$daily_entries.v.late"},
+                            "$daily_entries.v.late",
+                            0,
+                        ]
+                    }
+                },
+                "total": {
+                    "$sum": {
+                        "$cond": [
+                            {"$isNumber": "$daily_entries.v.total"},
+                            "$daily_entries.v.total",
+                            0,
+                        ]
+                    }
+                },
             }
         },
     ]
@@ -103,7 +137,9 @@ def _attendance_trend(current: dict, previous: dict) -> dict:
     current_total = current.get("total") or 0
     if previous_total <= 0 or current_total <= 0:
         return {"trend": "unknown", "increase": None, "trendChange": None}
-    current_rate = (current.get("present") or 0) / current_total * 100 if current_total > 0 else 0
+    current_rate = (
+        (current.get("present") or 0) / current_total * 100 if current_total > 0 else 0
+    )
     previous_rate = (previous.get("present") or 0) / previous_total * 100
     trend_change = round(current_rate - previous_rate, 2)
     trend = "up" if trend_change > 0 else "down" if trend_change < 0 else "neutral"
@@ -156,9 +192,7 @@ async def get_dashboard_stats(
         _get_attendance_totals(db, subject_ids, today, today),
         _get_attendance_totals(db, subject_ids, yesterday, yesterday),
         _get_attendance_totals(db, subject_ids, start_of_week, today),
-        _get_attendance_totals(
-            db, subject_ids, previous_week_start, previous_week_end
-        ),
+        _get_attendance_totals(db, subject_ids, previous_week_start, previous_week_end),
     )
 
     if today_totals["total"] > 0:
@@ -315,17 +349,28 @@ async def get_subject_analytics(
 @router.get("/attendance-trend")
 async def get_attendance_trend(
     classId: Optional[str] = Query(None, description="Class/Subject ID (Optional)"),
-    dateFrom: str = Query(..., description="Start date (YYYY-MM-DD)"),
-    dateTo: str = Query(..., description="End date (YYYY-MM-DD)"),
+    dateFrom: Optional[str] = Query(None, description="Start date (YYYY-MM-DD)"),
+    dateTo: Optional[str] = Query(None, description="End date (YYYY-MM-DD)"),
     current_user: dict = Depends(get_current_user),
 ):
     """
     Get attendance trend within a date range.
+    Without dates, this is the current week (Monday to Sunday) at the school.
     If classId provided, returns trend for that class.
     If no classId, returns aggregated trend across all teacher's classes.
     """
     # 1. Auth & Get Subjects
     teacher_oid = _get_teacher_oid(current_user)
+
+    if dateFrom is None and dateTo is None:
+        today = school_today()
+        monday = today - timedelta(days=today.weekday())
+        dateFrom = monday.isoformat()
+        dateTo = (monday + timedelta(days=6)).isoformat()
+    elif dateFrom is None or dateTo is None:
+        raise HTTPException(
+            status_code=400, detail="Give both dateFrom and dateTo, or neither"
+        )
 
     # Validate dates
     try:

@@ -4,6 +4,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { BrowserRouter, useNavigate } from 'react-router-dom';
 import Login from '../Login';
 import { ThemeProvider } from '../../theme/ThemeContext';
+import { updateOfflineSession } from '../../utils/offlineStorage';
+
+vi.mock('../../utils/offlineStorage', () => ({
+    updateOfflineSession: vi.fn(),
+}));
 
 // Mock useNavigate
 vi.mock('react-router-dom', async () => {
@@ -97,7 +102,7 @@ describe('Login Page', () => {
         await waitFor(() => {
             expect(global.fetch).toHaveBeenCalledTimes(1);
             expect(global.fetch).toHaveBeenCalledWith(
-                expect.stringContaining('/auth/login'),
+                expect.stringMatching(/^(?:https?:\/\/[^/]+)?\/api\/auth\/login$/),
                 expect.objectContaining({
                     method: 'POST',
                     body: JSON.stringify({ email: 'teacher@test.com', password: 'password123' })
@@ -112,6 +117,7 @@ describe('Login Page', () => {
 
         // Verify token storage
         expect(localStorage.setItem).toHaveBeenCalledWith('token', 'fake-jwt-token');
+        expect(updateOfflineSession).toHaveBeenCalled();
     });
 
     it('handles login failure', async () => {

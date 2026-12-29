@@ -3,8 +3,11 @@ import { Link, useNavigate } from "react-router-dom";
 import { Mail, Lock, Eye, EyeOff, Globe } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import EnhancedThemeToggle from "../components/EnhancedThemeToggle";
+import { updateOfflineSession } from "../utils/offlineStorage";
+import { removeBrowserPushSubscription } from "../utils/pushSubscription";
 // Make sure this path matches your actual file structure
 import DeviceBindingOtpModal from "../components/DeviceBindingOtpModal"; 
+import { getApiBaseUrl } from "../api/apiBase";
 
 export default function Login() {
   const { t, i18n } = useTranslation();
@@ -22,7 +25,7 @@ export default function Login() {
   const navigate = useNavigate();
 
 
-  const apiUrl =  `${(import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "")}/api`;
+  const apiUrl = getApiBaseUrl();
 
 
   // Google Login
@@ -68,6 +71,9 @@ export default function Login() {
       if (data.device_id) {
         localStorage.setItem("device_uuid", data.device_id);
       }
+      updateOfflineSession();
+      // A previous account's session may have ended without a logout
+      removeBrowserPushSubscription();
 
       // Handle role case sensitivity
       const userRole = data.role ? data.role.toLowerCase() : "";

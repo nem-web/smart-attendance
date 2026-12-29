@@ -1,0 +1,91 @@
+# Attendance consistency
+
+## Which record to trust
+
+Each enrolled user's mark for a subject and school calendar day lives in
+`attendance`. The daily API reserves period zero. Its deterministic ID is
+`day:<subject ObjectId>:<user ObjectId>:<YYYY-MM-DD>`. The class and subject
+fields carry the same subject ID for compatibility with the existing index.
+The student ID refers to users._id, the ID stored in the subject roster.
+Do not merge distinct legacy periods or assume several timetable periods are
+represented by this API. A multi-period UI would need a separate identity contract.
+
+The school's timezone defaults to Asia/Kolkata. A timestamp with an offset is
+converted before date validation. A date without an offset denotes the local
+calendar date. A missing confirmation date defaults to today's school date.
+Buffered live scans keep the server's school date at receipt across midnight.
+
+## Write and read paths
+
+- Teachers confirm manual and reviewed face results through /attendance/confirm.
+  Detection alone creates no mark. The last committed teacher confirmation
+  wins. Repeating the same confirmation leaves counts unchanged. A delayed
+  offline confirmation with different content is a correction, so stale
+  clients should refresh before resubmitting.
+- QR, signed QR, buffered scans and confirmations call record_marks. Scans
+  never replace an existing mark. Direct duplicates return 409. Buffered
+  retries skip known marks. A suspected proxy counts as absent until reviewed.
+  Unsubmitted students stay unmarked. Live session confirmation can explicitly
+  submit absences.
+- A MongoDB replica set is required. A subject revision write serializes
+  competing transactions. Mark changes, enrolled student counters, audit
+  events, signed receipts and the day summary commit together. The counter
+  delta subtracts the old status and adds the new one. The daily summary
+  counts explicit marks. Authentication and signed-token nonce consumption
+  precede the transaction. A failed scan may require a fresh QR.
+- The profile and dashboard use the same roster counters. The forecast uses
+  the profile counts for its simulation. Full reports and subject analytics
+  use the counters. Date-filtered reports and weekly student trends use
+  durable marks. Dashboard time windows use attendance_daily. A seven-day
+  audit log cannot establish attendance. It can expire without changing totals.
+- This design preserves existing lifetime totals where historical details
+  are missing. Date-filtered reads require reconciled daily marks. Complete
+  the checks below before enabling the new readers on historical data.
+
+## Staged migration and rollback
+
+1. Pause writes for the subject. Save a consistent snapshot of subjects,
+   attendance, attendance_daily, qr_attendance and attendance_logs. Record
+   the base revision and retain the old application build. Restore the
+   snapshot to an isolated replica set and check restoration first.
+2. From server/backend-api, set MONGO_URI and MONGO_DB_NAME explicitly for
+   the isolated database. Start with a read-only run and preserve its JSON.
+
+   ```bash
+   python -m scripts.reconcile_attendance --subject "$SUBJECT_ID"
+   ```
+
+3. Review existing marks, candidate count, legacy replacements, missing day
+   summaries, refused counter repairs, and conflicts. The tool accepts explicit
+   legacy `attendanceRecords`, `attendance_daily.marked`, unexpired
+   `attendance_logs`, and legacy `period=0` `attendance` rows only when user
+   and date are known and sources agree. Existing durable marks take
+   precedence, and `period > 0` records are never collapsed or deleted.
+   Mixed periods, missing history, unpaired signed receipts, and inconsistent
+   totals require review. Exit 2 means the subject was skipped. Expired logs
+   and aggregate counters alone cannot recover individual marks. Because the
+   current schema has no independent completeness boundary or enrollment-start
+   snapshot proving full lifetime coverage, `--repair-counters` conservatively
+   refuses to overwrite mismatched stored counters and reports a conflict for
+   teacher verification.
+   Resolve discrepancies with the responsible teacher and recheck before rollout.
+4. On a clean staging copy, run the same command with `--apply`. It validates
+   again inside the transaction, inserts missing marks and missing summaries,
+   and preserves existing history. Repeat the dry run. Expect zero candidates,
+   missing summaries and conflicts. Compare counts, corrections, percentages,
+   date-filtered CSV and profile against the verified source for two dates.
+5. Roll out in a maintenance window only after review. Do not mix versions
+   of the writers. If verification fails, keep writes paused, roll back the
+   application, restore the consistent pre-batch snapshot for the affected
+   subject, and compare with the original counts before resuming. If users
+   have already submitted later marks, preserve and reconcile those separately
+   before restoring anything. Never delete an entire collection to undo a batch.
+
+## Tests
+
+Run pytest from server/backend-api using a dedicated disposable MongoDB replica
+set. The integration fixtures drop their test database. Include the consistency,
+school time, report, teacher authorization and signed QR atomicity tests.
+Face recognition in the integration test uses synthetic detections. Run the
+frontend tests and production build from frontend. Live devices, a deployed
+ML service and a production migration require separate staging verification.

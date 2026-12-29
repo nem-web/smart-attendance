@@ -86,6 +86,7 @@ async def db(db_client):
         "app.api.routes.webauthn.db",
         "app.api.routes.reports.db",
         "app.api.routes.notifications.db",
+        "app.services.push_service.db",
     ]
 
     started_patchers = []
