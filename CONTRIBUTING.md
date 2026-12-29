@@ -22,8 +22,8 @@ Before you begin, make sure you have the following installed:
 
 1. **Find an Issue**
    - Look for issues tagged `wocs`; start with `level 1` or `good first issue` if you are new.
-   - If the issue is open and unassigned, comment `/assign`.
-   - The issue-claim workflow assigns you only if you are eligible and have no other open issue assigned.
+   - On an open, unassigned issue, comment `/assign` or clearly ask to be assigned (for example, “assign me”) to request a claim. Ordinary discussion comments do not claim an issue.
+   - Issues labeled `on-hold` cannot be claimed until their listed dependencies are closed. If you already have an open issue assigned without an open PR, the workflow will not assign you another one.
 
 2. **Fork the Repo**
 

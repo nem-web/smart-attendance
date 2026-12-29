@@ -57,7 +57,16 @@ test('issue claims workflow assigns a valid /assign request', async () => {
   );
 
   assert.deepEqual(assignments, ['contributor']);
-  assert.deepEqual(comments, ['@contributor you have been assigned.']);
+  assert.deepEqual(comments, ['@contributor you have been automatically assigned. Thank you for your interest! 🚀']);
+
+  context.payload.comment.body = 'I have a question about this issue.';
+  await vm.runInNewContext(
+    `(async () => { ${readWorkflowScript('.github/workflows/issue-claims.yml')} })()`,
+    { github, context },
+  );
+
+  assert.deepEqual(assignments, ['contributor']);
+  assert.deepEqual(comments, ['@contributor you have been automatically assigned. Thank you for your interest! 🚀']);
 });
 
 test('merged PR workflow is limited to merged close events and posts thanks', async () => {
@@ -67,8 +76,18 @@ test('merged PR workflow is limited to merged close events and posts thanks', as
 
   const comments = [];
   const github = {
+    graphql: async () => ({
+      repository: {
+        pullRequest: {
+          closingIssuesReferences: {
+            nodes: [{ number: 13, repository: { nameWithOwner: 'example/project' } }],
+          },
+        },
+      },
+    }),
     rest: {
       issues: {
+        get: async () => { throw new Error('mock issue-close failure'); },
         createComment: async (params) => comments.push(params),
       },
     },
@@ -76,17 +95,18 @@ test('merged PR workflow is limited to merged close events and posts thanks', as
   const context = {
     repo: { owner: 'example', repo: 'project' },
     issue: { number: 12 },
-    payload: { pull_request: { user: { login: 'contributor' } } },
+    payload: { pull_request: { user: { login: 'contributor' }, body: '' } },
   };
 
   await vm.runInNewContext(
     `(async () => { ${readWorkflowScript('.github/workflows/pr-merged.yml')} })()`,
-    { github, context },
+    { github, context, core: { warning: () => {} } },
   );
 
   assert.equal(comments.length, 1);
   assert.equal(comments[0].issue_number, 12);
   assert.match(comments[0].body, /@contributor/);
+  assert.match(comments[0].body, /Merged!/);
 });
 
 test('PR issue sync skips missing references and continues syncing valid issues', async () => {
@@ -123,13 +143,20 @@ test('PR issue sync skips missing references and continues syncing valid issues'
         },
         update: async (params) => updatedBodies.push(params.body),
         addLabels: async (params) => appliedLabels.push(...params.labels),
-        addAssignees: async (params) => appliedAssignees.push(...params.assignees),
+        addAssignees: async (params) => {
+          appliedAssignees.push(...params.assignees);
+          return { data: { assignees: params.assignees.map(login => ({ login })) } };
+        },
       },
     },
   };
   const context = {
     repo: { owner: 'example', repo: 'project' },
     issue: { number: 10 },
+    payload: {
+      action: 'opened',
+      pull_request: { user: { login: 'contributor', type: 'User' } },
+    },
   };
 
   await vm.runInNewContext(
@@ -137,7 +164,7 @@ test('PR issue sync skips missing references and continues syncing valid issues'
     { github, context, core: { warning: (message) => warnings.push(message) } },
   );
 
-  assert.deepEqual(requestedIssues, [404, 42, 10]);
+  assert.deepEqual(requestedIssues, [10, 404, 42]);
   assert.deepEqual(warnings, ['Referenced issue #404 was not found; skipping it.']);
   assert.equal(updatedBodies.length, 1);
   assert.match(updatedBodies[0], /Valid issue/);
