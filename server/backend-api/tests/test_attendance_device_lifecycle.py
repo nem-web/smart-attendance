@@ -75,10 +75,16 @@ class _Db:
         registry = self._db.attendance_device_credentials
         registry.create_index("credential_id_hash", unique=True)
         registry.create_index(
-            "user_id", unique=True, partialFilterExpression={"status": "active"}, name="one_active_attendance_device_per_user"
+            "user_id",
+            unique=True,
+            partialFilterExpression={"status": "active"},
+            name="one_active_attendance_device_per_user",
         )
         registry.create_index(
-            "user_id", unique=True, partialFilterExpression={"status": "pending"}, name="one_pending_attendance_device_per_user"
+            "user_id",
+            unique=True,
+            partialFilterExpression={"status": "pending"},
+            name="one_pending_attendance_device_per_user",
         )
 
     def __getitem__(self, name):
@@ -108,10 +114,7 @@ async def test_enroll_one_active_device_and_status_is_sanitized():
     user = _user(db)
     status = await enroll_or_replace(db, user, _verification())
     assert status["has_active_device"] is True
-    assert (
-        status["credential_fingerprint"]
-        == credential_id_hash(b"credential-one")[:12]
-    )
+    assert status["credential_fingerprint"] == credential_id_hash(b"credential-one")[:12]
     assert "credential-one" not in str(status)
     assert "public-key" not in str(status)
     audit = list(db._db.attendance_device_audit.find())
