@@ -557,7 +557,7 @@ async def mark_attendance_qr(
         db,
         subject_oid,
         today.isoformat(),
-        {student_oid: not is_proxy_suspected},
+        {student_oid: True},
         method="qr",
         scan_audit={
             student_oid: {
