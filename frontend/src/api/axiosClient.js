@@ -1,6 +1,7 @@
 import axios from "axios";
 import { getOrCreateDeviceUUID } from "../utils/deviceBinding"; // Update path if needed
 import { updateOfflineSession } from "../utils/offlineStorage";
+import { removeBrowserPushSubscription } from "../utils/pushSubscription";
 import { getApiBaseUrl } from "./apiBase";
 
 const api = axios.create({
@@ -40,6 +41,7 @@ const endSession = async () => {
     localStorage.setItem("device_uuid", currentDeviceId);
   }
   await updateOfflineSession();
+  await removeBrowserPushSubscription();
   window.location.href = "/login";
 };
 
@@ -154,6 +156,7 @@ api.interceptors.response.use(
         localStorage.setItem("device_uuid", currentDeviceId);
       }
       updateOfflineSession();
+      removeBrowserPushSubscription();
 
       toast.error(
         "You have been logged out because this account was logged in on another device",

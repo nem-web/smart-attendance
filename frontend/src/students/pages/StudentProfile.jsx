@@ -22,6 +22,7 @@ import {
   Fingerprint
 } from "lucide-react";
 import StudentNavigation from "../components/StudentNavigation";
+import PushReminderCard from "../components/PushReminderCard";
 import ProfileSkeleton from "../components/ProfileSkeleton";
 import { useNavigate } from "react-router-dom";
 import { uploadFaceImage } from "../../api/students";
@@ -411,6 +412,8 @@ export default function StudentProfile() {
                 )}
               </div>
             </div>
+
+            <PushReminderCard />
 
             {/* Card 2: Face Image Upload */}
             <div className="bg-[var(--bg-card)] rounded-2xl border border-[var(--border-color)] shadow-sm p-6 space-y-4">

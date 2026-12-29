@@ -1,4 +1,5 @@
 import api from "./axiosClient";
+import { removeBrowserPushSubscription } from "../utils/pushSubscription";
 
 export const fetchMyStudentProfile = async () => {
   const res = await api.get("/students/me/profile");
@@ -36,6 +37,7 @@ export const resetPassword = async (email, otp, newPassword) => {
 };
 
 export const logout = async () => {
+  await removeBrowserPushSubscription();
   const res = await api.post("/auth/logout");
   return res.data;
 };
