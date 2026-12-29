@@ -79,10 +79,6 @@ async def test_invitation_consumption_rolls_back(db):
 async def test_invitation_requires_matching_email_case(db):
     token = await create_parent_invitation(db, "Parent@example.com")
 
-    assert not await consume_parent_invitation(
-        db, token, "parent@example.com"
-    )
+    assert not await consume_parent_invitation(db, token, "parent@example.com")
 
-    assert await consume_parent_invitation(
-        db, token, "Parent@example.com"
-    )
+    assert await consume_parent_invitation(db, token, "Parent@example.com")

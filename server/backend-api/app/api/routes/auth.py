@@ -163,9 +163,7 @@ async def register(
                 status_code=400,
                 detail="Unable to complete parent registration",
             ) from e
-        raise HTTPException(
-            status_code=500, detail="Failed to create user"
-        ) from e
+        raise HTTPException(status_code=500, detail="Failed to create user") from e
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to create user") from e
 

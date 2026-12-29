@@ -336,9 +336,7 @@ async def test_parent_google_email_verification(
 @pytest.mark.asyncio
 async def test_duplicate_parent_registration_preserves_invitation(client, db):
     payload = parent_payload()
-    payload["invitation_token"] = await create_parent_invitation(
-        db, payload["email"]
-    )
+    payload["invitation_token"] = await create_parent_invitation(db, payload["email"])
 
     response = await client.post("/auth/register", json=payload)
     assert response.status_code == 200, response.text
@@ -349,10 +347,11 @@ async def test_duplicate_parent_registration_preserves_invitation(client, db):
     response = await client.post("/auth/register", json=payload)
     assert response.status_code == 400, response.text
 
-    assert await db.users.count_documents(
-        {"email": payload["email"]}
-    ) == 1
+    assert await db.users.count_documents({"email": payload["email"]}) == 1
 
-    assert await db.parent_invitations.count_documents(
-        {"email": payload["email"], "used_at": None}
-    ) == 1
+    assert (
+        await db.parent_invitations.count_documents(
+            {"email": payload["email"], "used_at": None}
+        )
+        == 1
+    )
