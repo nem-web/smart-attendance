@@ -17,16 +17,29 @@ Endpoints:
     DELETE /schedule/holidays/{holiday_id} - Remove a holiday by its _id
 """
 
+import datetime
+
 from bson import ObjectId
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.deps import get_current_teacher
 from app.db.mongo import db
 from app.schemas.holiday import (
+    HolidayCalendarConfigRequest,
+    HolidayCalendarConfigResponse,
+    HolidayCalendarImportRequest,
+    HolidayCalendarImportResponse,
+    HolidayCalendarPreviewResponse,
     HolidayCreate,
-    HolidayResponse,
     HolidayListResponse,
+    HolidayResponse,
     MessageResponse,
+)
+from app.services.holiday_calendar_service import (
+    PROVIDER_NAME,
+    HolidayProviderError,
+    build_holiday_preview,
+    fetch_public_holidays,
 )
 
 router = APIRouter(prefix="/schedule/holidays", tags=["holidays"])
@@ -41,6 +54,10 @@ def _doc_to_response(doc: dict) -> HolidayResponse:
         id=str(doc["_id"]),
         date=doc["date"],
         name=doc["name"],
+        source=doc.get("source") or "manual",
+        provider=doc.get("provider"),
+        region=doc.get("region"),
+        academic_year=doc.get("academic_year"),
     )
 
 
@@ -88,12 +105,206 @@ async def add_holiday(
         "teacher_id": teacher_oid,
         "date": date_str,
         "name": payload.name.strip(),
+        "source": "manual",
     }
 
     result = await db.holidays.insert_one(doc)
     doc["_id"] = result.inserted_id
 
     return _doc_to_response(doc)
+
+
+# ─── GET /schedule/holidays/calendar-config ─────────────────────────
+
+
+@router.get("/calendar-config", response_model=HolidayCalendarConfigResponse)
+async def get_calendar_config(current: dict = Depends(get_current_teacher)):
+    """Return the teacher's saved holiday calendar configuration."""
+    teacher_oid = current["teacher"]["_id"]
+    config = await db.holiday_calendar_configs.find_one({"teacher_id": teacher_oid})
+    if not config:
+        return HolidayCalendarConfigResponse(
+            country_code="IN",
+            region=None,
+            academic_year=str(datetime.date.today().year),
+            timezone="UTC",
+            enabled=False,
+            provider=PROVIDER_NAME,
+            configured=False,
+        )
+
+    return HolidayCalendarConfigResponse(
+        country_code=config["country_code"],
+        region=config.get("region"),
+        academic_year=config["academic_year"],
+        timezone=config.get("timezone", "UTC"),
+        enabled=bool(config.get("enabled", False)),
+        provider=config.get("provider", PROVIDER_NAME),
+        configured=True,
+    )
+
+
+# ─── PUT /schedule/holidays/calendar-config ─────────────────────────
+
+
+@router.put("/calendar-config", response_model=HolidayCalendarConfigResponse)
+async def save_calendar_config(
+    payload: HolidayCalendarConfigRequest,
+    current: dict = Depends(get_current_teacher),
+):
+    """Save opt-in region, academic year, and timezone settings for holiday imports."""
+    teacher_oid = current["teacher"]["_id"]
+    doc = {
+        "teacher_id": teacher_oid,
+        "country_code": payload.country_code,
+        "region": payload.region,
+        "academic_year": payload.academic_year,
+        "timezone": payload.timezone,
+        "enabled": payload.enabled,
+        "provider": PROVIDER_NAME,
+    }
+    await db.holiday_calendar_configs.update_one(
+        {"teacher_id": teacher_oid},
+        {"$set": doc},
+        upsert=True,
+    )
+
+    return HolidayCalendarConfigResponse(
+        country_code=doc["country_code"],
+        region=doc["region"],
+        academic_year=doc["academic_year"],
+        timezone=doc["timezone"],
+        enabled=doc["enabled"],
+        provider=PROVIDER_NAME,
+        configured=True,
+    )
+
+
+# ─── POST /schedule/holidays/calendar-preview ───────────────────────
+
+
+@router.post("/calendar-preview", response_model=HolidayCalendarPreviewResponse)
+async def preview_calendar_holidays(
+    payload: HolidayCalendarConfigRequest,
+    current: dict = Depends(get_current_teacher),
+):
+    """Fetch candidate holidays from the provider and preview conflicts without persisting."""
+    teacher_oid = current["teacher"]["_id"]
+
+    try:
+        candidates = await fetch_public_holidays(
+            country_code=payload.country_code,
+            academic_year=payload.academic_year,
+            region=payload.region,
+            tz_name=payload.timezone,
+        )
+    except HolidayProviderError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    existing = await db.holidays.find({"teacher_id": teacher_oid}).to_list(length=None)
+    preview = build_holiday_preview(
+        candidates,
+        existing,
+        country_code=payload.country_code,
+        region=payload.region,
+        academic_year=payload.academic_year,
+        tz_name=payload.timezone,
+    )
+    return HolidayCalendarPreviewResponse(**preview)
+
+
+# ─── POST /schedule/holidays/calendar-import ────────────────────────
+
+
+@router.post(
+    "/calendar-import",
+    response_model=HolidayCalendarImportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_calendar_holidays(
+    payload: HolidayCalendarImportRequest,
+    current: dict = Depends(get_current_teacher),
+):
+    """Persist reviewed holiday candidates with provenance and deterministic deduplication."""
+    teacher_oid = current["teacher"]["_id"]
+    effective_region = (payload.region or payload.country_code).upper()
+
+    existing_docs = await db.holidays.find({"teacher_id": teacher_oid}).to_list(length=None)
+    existing_by_date = {d["date"]: d for d in existing_docs if "date" in d}
+
+    imported_count = 0
+    skipped_count = 0
+    overwritten_count = 0
+    seen_dates: set[str] = set()
+    persisted: list[HolidayResponse] = []
+
+    for item in payload.holidays:
+        date_str = item.date.isoformat()
+        if date_str in seen_dates:
+            skipped_count += 1
+            continue
+        seen_dates.add(date_str)
+
+        clean_name = item.name.strip()
+        if not clean_name:
+            skipped_count += 1
+            continue
+
+        existing = existing_by_date.get(date_str)
+        if existing is not None:
+            if not payload.overwrite_existing:
+                skipped_count += 1
+                continue
+
+            await db.holidays.update_one(
+                {"_id": existing["_id"], "teacher_id": teacher_oid},
+                {
+                    "$set": {
+                        "name": clean_name,
+                        "source": "imported",
+                        "provider": payload.provider,
+                        "region": effective_region,
+                        "academic_year": payload.academic_year,
+                    }
+                },
+            )
+            updated_doc = {
+                **existing,
+                "name": clean_name,
+                "source": "imported",
+                "provider": payload.provider,
+                "region": effective_region,
+                "academic_year": payload.academic_year,
+            }
+            existing_by_date[date_str] = updated_doc
+            persisted.append(_doc_to_response(updated_doc))
+            overwritten_count += 1
+            continue
+
+        new_doc = {
+            "teacher_id": teacher_oid,
+            "date": date_str,
+            "name": clean_name,
+            "source": "imported",
+            "provider": payload.provider,
+            "region": effective_region,
+            "academic_year": payload.academic_year,
+        }
+        result = await db.holidays.insert_one(new_doc)
+        new_doc["_id"] = result.inserted_id
+        existing_by_date[date_str] = new_doc
+        persisted.append(_doc_to_response(new_doc))
+        imported_count += 1
+
+    return HolidayCalendarImportResponse(
+        imported_count=imported_count,
+        skipped_count=skipped_count,
+        overwritten_count=overwritten_count,
+        holidays=persisted,
+    )
 
 
 # ─── DELETE /schedule/holidays/:id ──────────────────────────────────
