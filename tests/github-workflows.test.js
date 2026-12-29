@@ -57,7 +57,7 @@ test('issue claims workflow assigns a valid /assign request', async () => {
   );
 
   assert.deepEqual(assignments, ['contributor']);
-  assert.deepEqual(comments, ['@contributor you have been assigned.']);
+  assert.deepEqual(comments, ['@contributor you have been automatically assigned. Thank you for your interest! 🚀']);
 });
 
 test('merged PR workflow is limited to merged close events and posts thanks', async () => {
@@ -67,6 +67,9 @@ test('merged PR workflow is limited to merged close events and posts thanks', as
 
   const comments = [];
   const github = {
+    graphql: async () => ({
+      repository: { pullRequest: { closingIssuesReferences: { nodes: [] } } },
+    }),
     rest: {
       issues: {
         createComment: async (params) => comments.push(params),
@@ -76,12 +79,12 @@ test('merged PR workflow is limited to merged close events and posts thanks', as
   const context = {
     repo: { owner: 'example', repo: 'project' },
     issue: { number: 12 },
-    payload: { pull_request: { user: { login: 'contributor' } } },
+    payload: { pull_request: { user: { login: 'contributor' }, body: '' } },
   };
 
   await vm.runInNewContext(
     `(async () => { ${readWorkflowScript('.github/workflows/pr-merged.yml')} })()`,
-    { github, context },
+    { github, context, core: { warning: () => {} } },
   );
 
   assert.equal(comments.length, 1);
@@ -130,6 +133,10 @@ test('PR issue sync skips missing references and continues syncing valid issues'
   const context = {
     repo: { owner: 'example', repo: 'project' },
     issue: { number: 10 },
+    payload: {
+      action: 'opened',
+      pull_request: { user: { login: 'contributor', type: 'User' } },
+    },
   };
 
   await vm.runInNewContext(
