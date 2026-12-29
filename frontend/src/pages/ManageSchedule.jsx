@@ -48,6 +48,7 @@ export default function ManageSchedule() {
   const [holidays, setHolidays] = useState([]);
   const [exams, setExams] = useState([]);
   const [importModalOpen, setImportModalOpen] = useState(false);
+  const [isRefreshingImport, setIsRefreshingImport] = useState(false);
   const yearScrollRef = useRef(null);
   const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
   const months = [
@@ -262,6 +263,51 @@ export default function ManageSchedule() {
       exams: scheduleEnvelope.exams ?? [],
       meta: scheduleEnvelope.meta ?? {},
     };
+  };
+
+  const refreshAfterImport = async () => {
+    setIsRefreshingImport(true);
+    try {
+      const [settingsResult, holidaysResult, examsResult] =
+        await Promise.allSettled([getSettings(), getHolidays(), getExams()]);
+
+      if (settingsResult.status === "fulfilled") {
+        const freshSchedule = settingsResult.value.schedule || {
+          timetable: [],
+          recurring: null,
+          holidays: [],
+          exams: [],
+          meta: {},
+        };
+        loadSchedule(freshSchedule);
+        setScheduleEnvelope(freshSchedule);
+      } else {
+        console.warn(
+          "Failed to refresh schedule after import",
+          settingsResult.reason,
+        );
+      }
+
+      if (holidaysResult.status === "fulfilled") {
+        setHolidays(holidaysResult.value.holidays || []);
+      } else {
+        console.warn(
+          "Failed to refresh holidays after import",
+          holidaysResult.reason,
+        );
+      }
+
+      if (examsResult.status === "fulfilled") {
+        setExams(examsResult.value.exams || []);
+      } else {
+        console.warn(
+          "Failed to refresh exams after import",
+          examsResult.reason,
+        );
+      }
+    } finally {
+      setIsRefreshingImport(false);
+    }
   };
 
   const handleSave = async () => {
@@ -632,9 +678,12 @@ export default function ManageSchedule() {
             </button>
             <button
               onClick={handleSave}
-              className="px-6 py-2.5 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-xl font-semibold shadow-sm transition active:scale-95"
+              disabled={isRefreshingImport}
+              className="px-6 py-2.5 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-xl font-semibold shadow-sm transition active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              {t("manage_schedule.save_schedule", "Save schedule")}
+              {isRefreshingImport
+                ? t("manage_schedule.refreshing", "Refreshing...")
+                : t("manage_schedule.save_schedule", "Save schedule")}
             </button>
           </div>
         </div>
@@ -1004,19 +1053,8 @@ export default function ManageSchedule() {
 
         <CalendarImportModal
           isOpen={importModalOpen}
-          onClose={() => {
-            setImportModalOpen(false);
-            Promise.allSettled([getHolidays(), getExams()]).then(
-              ([holidaysResult, examsResult]) => {
-                if (holidaysResult.status === "fulfilled") {
-                  setHolidays(holidaysResult.value.holidays || []);
-                }
-                if (examsResult.status === "fulfilled") {
-                  setExams(examsResult.value.exams || []);
-                }
-              },
-            );
-          }}
+          onClose={() => setImportModalOpen(false)}
+          onImported={refreshAfterImport}
         />
 
         {/* Templates Modal */}
