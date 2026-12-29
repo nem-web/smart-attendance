@@ -28,7 +28,9 @@ class _Cursor:
         self._docs = iter(docs)
 
     def sort(self, key, direction):
-        self._docs = iter(sorted(self._docs, key=lambda d: d.get(key), reverse=direction < 0))
+        self._docs = iter(
+            sorted(self._docs, key=lambda d: d.get(key), reverse=direction < 0)
+        )
         return self
 
     def __aiter__(self):
@@ -106,7 +108,10 @@ async def test_enroll_one_active_device_and_status_is_sanitized():
     user = _user(db)
     status = await enroll_or_replace(db, user, _verification())
     assert status["has_active_device"] is True
-    assert status["credential_fingerprint"] == credential_id_hash(b"credential-one")[:12]
+    assert (
+        status["credential_fingerprint"]
+        == credential_id_hash(b"credential-one")[:12]
+    )
     assert "credential-one" not in str(status)
     assert "public-key" not in str(status)
     audit = list(db._db.attendance_device_audit.find())
@@ -121,9 +126,7 @@ async def test_second_device_requires_recovery_then_replacement_revokes_prior():
     await enroll_or_replace(db, user, _verification(b"old"))
     with pytest.raises(RecoveryVerificationRequired):
         await enroll_or_replace(db, user, _verification(b"new"))
-    status = await enroll_or_replace(
-        db, user, _verification(b"new"), recovery_verified=True
-    )
+    status = await enroll_or_replace(db, user, _verification(b"new"), recovery_verified=True)
     assert status["has_active_device"] is True
     registry = list(db._db.attendance_device_credentials.find())
     by_hash = {doc["credential_id_hash"]: doc["status"] for doc in registry}
@@ -158,9 +161,7 @@ async def test_concurrent_enrollments_leave_exactly_one_active():
     failures = [r for r in results if isinstance(r, Exception)]
     assert len(successes) == 1
     assert len(failures) == 1
-    active = list(
-        db._db.attendance_device_credentials.find({"status": "active"})
-    )
+    active = list(db._db.attendance_device_credentials.find({"status": "active"}))
     assert len(active) == 1
 
 
