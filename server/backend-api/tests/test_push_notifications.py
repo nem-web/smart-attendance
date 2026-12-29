@@ -7,7 +7,7 @@ from bson import ObjectId
 from pywebpush import WebPushException
 
 from app.services import push_service
-from app.utils.jwt_token import create_jwt
+from app.utils.jwt_token import create_jwt, hash_session_id
 
 ENDPOINT = "https://fcm.googleapis.com/fcm/send/browser-1"
 SUBSCRIPTION = {"endpoint": ENDPOINT, "keys": {"p256dh": "key", "auth": "secret"}}
@@ -117,17 +117,24 @@ async def test_unsupported_endpoint_is_rejected(client, db, student, endpoint):
 
 
 @pytest.mark.asyncio
-async def test_logout_removes_subscriptions(client, db, student):
+@pytest.mark.parametrize("session,remaining", [("new", 0), ("old", 1), (None, 1)])
+async def test_only_the_current_session_logout_removes_subscriptions(
+    client, db, student, session, remaining
+):
     user_id, header = student
     await client.post(URL, headers=header, json=SUBSCRIPTION)
+    await db.users.update_one(
+        {"_id": user_id},
+        {"$set": {"current_active_session": hash_session_id("new")}},
+    )
 
-    token = create_jwt(str(user_id), "student")
+    token = create_jwt(str(user_id), "student", session_id=session)
     response = await client.post(
         "/auth/logout", headers={"Authorization": f"Bearer {token}"}
     )
 
     assert response.status_code == 200
-    assert await db.push_subscriptions.count_documents({}) == 0
+    assert await db.push_subscriptions.count_documents({}) == remaining
 
 
 @pytest.mark.asyncio
