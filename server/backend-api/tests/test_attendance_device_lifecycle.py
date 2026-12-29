@@ -49,6 +49,7 @@ class _Collection:
         return self._collection.find_one(filter or {})
 
     async def insert_one(self, doc):
+        await asyncio.sleep(0)
         return self._collection.insert_one(doc)
 
     async def update_one(self, filter, update):
@@ -72,10 +73,10 @@ class _Db:
         registry = self._db.attendance_device_credentials
         registry.create_index("credential_id_hash", unique=True)
         registry.create_index(
-            "user_id", unique=True, partialFilterExpression={"status": "active"}
+            "user_id", unique=True, partialFilterExpression={"status": "active"}, name="one_active_attendance_device_per_user"
         )
         registry.create_index(
-            "user_id", unique=True, partialFilterExpression={"status": "pending"}
+            "user_id", unique=True, partialFilterExpression={"status": "pending"}, name="one_pending_attendance_device_per_user"
         )
 
     def __getitem__(self, name):
