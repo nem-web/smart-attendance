@@ -90,9 +90,7 @@ async def _consume_recovery_otp(user_doc, otp):
         {
             "_id": user_doc["_id"],
             "attendance_device_recovery_otp_hash": stored,
-            "attendance_device_recovery_otp_expires_at": {
-                "$gt": datetime.now(timezone.utc)
-            },
+            "attendance_device_recovery_otp_expires_at": {"$gt": datetime.now(timezone.utc)},
         },
         {"$unset": OTP_FIELDS},
     )
@@ -185,9 +183,7 @@ async def register_options(
                 },
             )
         options = await generate_reg_options(user_doc, rp_id, "Smart Attendance")
-        return Response(
-            content=options_to_json(options), media_type="application/json"
-        )
+        return Response(content=options_to_json(options), media_type="application/json")
     except HTTPException:
         raise
     except Exception as e:
@@ -292,15 +288,11 @@ async def authenticate_options(
         user_doc = await _load_user(current_user)
         active_creds = []
         for cred in user_doc.get("webauthn_credentials", []):
-            if await is_registry_active(
-                db, user_doc["_id"], cred.get("credential_id")
-            ):
+            if await is_registry_active(db, user_doc["_id"], cred.get("credential_id")):
                 active_creds.append(cred)
         user_doc = {**user_doc, "webauthn_credentials": active_creds}
         options = await generate_auth_options(user_doc, rp_id)
-        return Response(
-            content=options_to_json(options), media_type="application/json"
-        )
+        return Response(content=options_to_json(options), media_type="application/json")
     except HTTPException:
         raise
     except Exception as e:
