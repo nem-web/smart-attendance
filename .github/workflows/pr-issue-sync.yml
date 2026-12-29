@@ -26,7 +26,7 @@ jobs:
             // prevent the linked issue labels/details from syncing.
             const author = context.payload.pull_request.user;
             if (
-              ['opened', 'reopened'].includes(context.payload.action) &&
+              ['opened', 'edited', 'reopened'].includes(context.payload.action) &&
               author?.type !== 'Bot'
             ) {
               try {
