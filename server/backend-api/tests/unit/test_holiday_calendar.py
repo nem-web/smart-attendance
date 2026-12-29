@@ -342,3 +342,24 @@ async def test_import_route_per_item_overwrite_and_atomic_upsert():
     assert res3.overwritten_count == 0
     assert res3.skipped_count == 1
     assert store["2026-05-01"]["name"] == "Added After Preview"
+
+
+@pytest.mark.asyncio
+async def test_manual_add_holiday_returns_409_on_duplicate_key_error():
+    from fastapi import HTTPException
+    from pymongo.errors import DuplicateKeyError
+    import app.api.routes.holidays as holidays_route
+    from app.schemas.holiday import HolidayCreate
+
+    fake_holidays = MagicMock()
+    fake_holidays.find_one = AsyncMock(return_value=None)
+    fake_holidays.insert_one = AsyncMock(side_effect=DuplicateKeyError("duplicate key"))
+    fake_db = SimpleNamespace(holidays=fake_holidays)
+
+    payload = HolidayCreate(date=datetime.date(2026, 1, 26), name="Republic Day")
+    with patch.object(holidays_route, "db", fake_db):
+        with pytest.raises(HTTPException) as exc_info:
+            await holidays_route.add_holiday(payload, current={"teacher": {"_id": "teacher-1"}})
+
+    assert exc_info.value.status_code == 409
+    assert "2026-01-26" in exc_info.value.detail

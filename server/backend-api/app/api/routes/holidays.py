@@ -109,7 +109,13 @@ async def add_holiday(
         "source": "manual",
     }
 
-    result = await db.holidays.insert_one(doc)
+    try:
+        result = await db.holidays.insert_one(doc)
+    except DuplicateKeyError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"A holiday already exists on {date_str}",
+        ) from exc
     doc["_id"] = result.inserted_id
 
     return _doc_to_response(doc)
