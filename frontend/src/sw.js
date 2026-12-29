@@ -123,3 +123,30 @@ self.addEventListener('message', (event) => {
     event.waitUntil(syncAttendance());
   }
 })
+
+// Server-sent reminders
+self.addEventListener('push', (event) => {
+  let message = {}
+  try {
+    message = event.data?.json() ?? {}
+  } catch {
+    // Every push must show a notification, so fall back to the default text
+  }
+  event.waitUntil(
+    self.registration.showNotification(message.title || 'Smart Attendance', {
+      body: message.body,
+      icon: '/icon-192.png',
+      badge: '/icon-192.png',
+    })
+  )
+})
+
+// Always opens the app itself, where the normal login applies
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil(
+    self.clients
+      .matchAll({ type: 'window', includeUncontrolled: true })
+      .then(([client]) => (client ? client.focus() : self.clients.openWindow('/')))
+  )
+})
