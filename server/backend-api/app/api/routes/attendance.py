@@ -1003,6 +1003,7 @@ async def confirm_attendance(
             date_str,
             marks,
             teacher=teacher_id,
+            preserve_existing_present=payload.preserve_existing_present,
         )
     return {
         "ok": True,
