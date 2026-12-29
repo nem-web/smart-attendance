@@ -443,27 +443,51 @@ async def mark_attendance_qr(
         raise HTTPException(status_code=400, detail="Invalid user ID")
 
     # -------------------------------------------------------------------------
-    # WebAuthn Verification
+    # Registered Attendance Device Proof (WebAuthn) - Required for QR attendance
     # -------------------------------------------------------------------------
-    if payload.webauthn_credential:
-        origin = request.headers.get("origin")
-        rp_id = get_rp_id(origin)
-        try:
-            credential_model = parse_authentication_credential_json(
-                payload.webauthn_credential
-            )
-            # Pass the full user_doc, which has _id and webauthn_credentials
-            await verify_auth_response(user_doc, credential_model, origin, rp_id)
-        except Exception as e:
+    from app.services import attendance_device_service
+
+    if not payload.webauthn_credential:
+        active_cred = await attendance_device_service.get_active_credential(db, user_id)
+        if active_cred or (
+            user_doc.get("webauthn_credentials")
+            and len(user_doc["webauthn_credentials"]) > 0
+        ):
             raise HTTPException(
-                status_code=400, detail=f"Biometric verification failed: {str(e)}"
+                status_code=400, detail="Biometric authentication required"
             )
-    elif (
-        user_doc.get("webauthn_credentials")
-        and len(user_doc["webauthn_credentials"]) > 0
-    ):
-        # If user has registered biometrics, they MUST use them.
-        raise HTTPException(status_code=400, detail="Biometric authentication required")
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Registered attendance device required for QR attendance. "
+                "Please register your device to continue."
+            ),
+        )
+
+    origin = request.headers.get("origin")
+    rp_id = get_rp_id(origin)
+    try:
+        credential_model = parse_authentication_credential_json(
+            payload.webauthn_credential
+        )
+        if not await attendance_device_service.is_registry_active(
+            db, user_id, credential_model.id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Registered attendance device is inactive or revoked. "
+                    "Please re-register your device."
+                ),
+            )
+        # Pass the full user_doc, which has _id and webauthn_credentials
+        await verify_auth_response(user_doc, credential_model, origin, rp_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=400, detail=f"Biometric verification failed: {str(e)}"
+        )
 
     student_oid = user_id
     subject_id = payload.subjectId
@@ -624,11 +648,6 @@ async def mark_attendance(request: Request, response: Response, payload: Dict):
       "X-Device-ID": "unique-device-uuid"
     }
     """
-    # Extract device ID from header
-    device_id = request.headers.get("X-Device-ID")
-    if not device_id:
-        raise HTTPException(status_code=400, detail="X-Device-ID header is required")
-
     # Extract user from Authorization header
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
@@ -648,45 +667,12 @@ async def mark_attendance(request: Request, response: Response, payload: Dict):
         logger.error(f"Authentication failed: {str(e)}")
         raise HTTPException(status_code=401, detail="Invalid token")
 
-    # Check device binding - ONLY for students
-    # Teachers and admins are exempt from device binding
+    # Face + liveness attendance does not inherit the QR-specific device gate.
     if user_role == "student":
         try:
             user = await db.users.find_one({"_id": ObjectId(user_id)})
             if not user:
                 raise HTTPException(status_code=401, detail="User not found")
-
-            trusted_device_id = user.get("trusted_device_id")
-
-            # Case A: First time (no trusted device set) - Auto-bind and allow
-            if not trusted_device_id:
-                logger.info(
-                    "First-time device detected for user %s: %s. Auto-binding device.",
-                    user_id,
-                    device_id,
-                )
-                await db.users.update_one(
-                    {"_id": ObjectId(user_id)},
-                    {"$set": {"trusted_device_id": device_id}},
-                )
-            # Case B: Device matches
-            elif trusted_device_id == device_id:
-                logger.debug("Device match for user %s", user_id)
-            # Case C: Device mismatch - Require OTP verification
-            else:
-                logger.warning(
-                    "Device mismatch for user %s. Trusted: %s, Current: %s",
-                    user_id,
-                    trusted_device_id,
-                    device_id,
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "New device detected. "
-                        "Please verify with OTP sent to your email."
-                    ),
-                )
         except bson_errors.InvalidId:
             raise HTTPException(status_code=400, detail="Invalid user ID")
     else:
