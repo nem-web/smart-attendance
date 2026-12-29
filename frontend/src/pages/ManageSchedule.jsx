@@ -47,19 +47,34 @@ export default function ManageSchedule() {
   const [examModalOpen, setExamModalOpen] = useState(false);
   const [holidays, setHolidays] = useState([]);
   const [exams, setExams] = useState([]);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+  const [isRefreshingImport, setIsRefreshingImport] = useState(false);
+  const [hasUnsavedChanges, setHasUnsavedChanges] = useState(false);
   const yearScrollRef = useRef(null);
   const days = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-  const months = ["January","February","March","April","May","June","July","August","September","October","November","December"];
+  const months = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+  ];
   const years = Array.from({ length: 201 }, (_, i) => 1900 + i);
-
 
   const getCalendarDays = () => {
     const year = currentDate.getFullYear();
     const month = currentDate.getMonth();
-    
+
     const firstDayOfMonth = new Date(year, month, 1).getDay(); // 0 = Sunday
     const daysInMonth = new Date(year, month + 1, 0).getDate();
-    
+
     const daysArray = [];
     for (let i = 0; i < firstDayOfMonth; i++) {
       daysArray.push(null);
@@ -70,10 +85,14 @@ export default function ManageSchedule() {
     return daysArray;
   };
   const handlePrevMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1));
+    setCurrentDate(
+      new Date(currentDate.getFullYear(), currentDate.getMonth() - 1, 1),
+    );
   };
   const handleNextMonth = () => {
-    setCurrentDate(new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1));
+    setCurrentDate(
+      new Date(currentDate.getFullYear(), currentDate.getMonth() + 1, 1),
+    );
   };
 
   const handleMonthSelect = (monthIndex) => {
@@ -85,14 +104,16 @@ export default function ManageSchedule() {
   const handleYearSelect = (year) => {
     const newDate = new Date(year, currentDate.getMonth(), 1);
     setCurrentDate(newDate);
-    setIsPickerOpen(false); 
+    setIsPickerOpen(false);
   };
   const togglePicker = () => {
     setIsPickerOpen(!isPickerOpen);
     if (!isPickerOpen) {
       setTimeout(() => {
         if (yearScrollRef.current) {
-          const selected = yearScrollRef.current.querySelector('[data-selected="true"]');
+          const selected = yearScrollRef.current.querySelector(
+            '[data-selected="true"]',
+          );
           if (selected) {
             selected.scrollIntoView({ block: "center", behavior: "smooth" });
           }
@@ -102,7 +123,7 @@ export default function ManageSchedule() {
   };
 
   const formatMonthYear = (date) => {
-    return date.toLocaleString('default', { month: 'long', year: 'numeric' });
+    return date.toLocaleString("default", { month: "long", year: "numeric" });
   };
 
   const isSunday = (day, month, year) => {
@@ -111,24 +132,25 @@ export default function ManageSchedule() {
   };
 
   const isHoliday = (day, month, year) => {
-    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    return holidays.some(h => h.date === dateStr);
+    const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    return holidays.some((h) => h.date === dateStr);
   };
 
   const isExamDay = (day, month, year) => {
-    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    return exams.some(e => e.date === dateStr);
+    const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    return exams.some((e) => e.date === dateStr);
   };
 
   const getDateLabel = (day, month, year) => {
-    const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    const holiday = holidays.find(h => h.date === dateStr);
-    const exam = exams.find(e => e.date === dateStr);
-    
+    const dateStr = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    const holiday = holidays.find((h) => h.date === dateStr);
+    const exam = exams.find((e) => e.date === dateStr);
+
     if (holiday) return holiday.name;
     if (exam) return exam.name;
-    if (isSunday(day, month, year)) return t('manage_schedule.sunday', 'Sunday');
-    return '';
+    if (isSunday(day, month, year))
+      return t("manage_schedule.sunday", "Sunday");
+    return "";
   };
   useEffect(() => {
     const fetchSchedule = async () => {
@@ -146,9 +168,13 @@ export default function ManageSchedule() {
         setSubjects(subjectsData);
 
         const holidaysData =
-          holidaysResult.status === "fulfilled" ? holidaysResult.value : { holidays: [] };
+          holidaysResult.status === "fulfilled"
+            ? holidaysResult.value
+            : { holidays: [] };
         const examsData =
-          examsResult.status === "fulfilled" ? examsResult.value : { exams: [] };
+          examsResult.status === "fulfilled"
+            ? examsResult.value
+            : { exams: [] };
 
         if (holidaysResult.status === "rejected") {
           console.warn("Failed to load holidays", holidaysResult.reason);
@@ -170,7 +196,7 @@ export default function ManageSchedule() {
         setScheduleEnvelope(scheduleData);
       } catch (err) {
         console.error(err);
-        alert(t('manage_schedule.error_loading', "Error loading schedule"));
+        alert(t("manage_schedule.error_loading", "Error loading schedule"));
       } finally {
         setIsLoading(false);
       }
@@ -190,7 +216,7 @@ export default function ManageSchedule() {
       periods.map((period) => ({
         id: `${day}-${period.slot}`,
         title: period.metadata?.subject_name || "Untitled",
-        subject_id: period.metadata?.subject_id || "", 
+        subject_id: period.metadata?.subject_id || "",
         startTime: period.start || "00:00",
         endTime: period.end || "00:00",
         room: period.metadata?.room || "TBD",
@@ -200,6 +226,7 @@ export default function ManageSchedule() {
       })),
     );
     setScheduleData(flatData);
+    setHasUnsavedChanges(false);
   };
   const preparePayload = () => {
     const fullDayMap = {
@@ -240,6 +267,78 @@ export default function ManageSchedule() {
     };
   };
 
+  const handleOpenImport = () => {
+    if (
+      hasUnsavedChanges &&
+      !window.confirm(
+        t(
+          "manage_schedule.unsaved_import_warning",
+          "You have unsaved class changes. Importing a timetable may overwrite them. Continue without saving?",
+        ),
+      )
+    ) {
+      return;
+    }
+    setImportModalOpen(true);
+  };
+
+  const refreshAfterImport = async (importResult) => {
+    const importedTimetableCount = importResult?.imported?.timetable;
+    const shouldRefreshTimetable =
+      importedTimetableCount === undefined || importedTimetableCount > 0;
+
+    setIsRefreshingImport(true);
+    try {
+      const requests = [getHolidays(), getExams()];
+      if (shouldRefreshTimetable) {
+        requests.push(getSettings());
+      }
+
+      const [holidaysResult, examsResult, settingsResult] =
+        await Promise.allSettled(requests);
+
+      if (holidaysResult.status === "fulfilled") {
+        setHolidays(holidaysResult.value.holidays || []);
+      } else {
+        console.warn(
+          "Failed to refresh holidays after import",
+          holidaysResult.reason,
+        );
+      }
+
+      if (examsResult.status === "fulfilled") {
+        setExams(examsResult.value.exams || []);
+      } else {
+        console.warn(
+          "Failed to refresh exams after import",
+          examsResult.reason,
+        );
+      }
+
+      if (shouldRefreshTimetable && settingsResult?.status === "fulfilled") {
+        const freshSchedule = settingsResult.value.schedule || {
+          timetable: [],
+          recurring: null,
+          holidays: [],
+          exams: [],
+          meta: {},
+        };
+        loadSchedule(freshSchedule);
+        setScheduleEnvelope(freshSchedule);
+      } else if (
+        shouldRefreshTimetable &&
+        settingsResult?.status === "rejected"
+      ) {
+        console.warn(
+          "Failed to refresh schedule after import",
+          settingsResult.reason,
+        );
+      }
+    } finally {
+      setIsRefreshingImport(false);
+    }
+  };
+
   const handleSave = async () => {
     try {
       const schedulePayload = preparePayload();
@@ -247,8 +346,9 @@ export default function ManageSchedule() {
       await updateSettings({
         schedule: schedulePayload,
       });
+      setHasUnsavedChanges(false);
 
-      alert(t('manage_schedule.save_success', "Schedule saved successfully"));
+      alert(t("manage_schedule.save_success", "Schedule saved successfully"));
     } catch (err) {
       console.error(err);
       alert(err.message);
@@ -258,20 +358,32 @@ export default function ManageSchedule() {
   const handleAddClass = () => {
     const newClass = {
       id: Date.now(),
-      title: subjects.length > 0 ? subjects[0].name : t('manage_schedule.new_subject', "New Subject"),
+      title:
+        subjects.length > 0
+          ? subjects[0].name
+          : t("manage_schedule.new_subject", "New Subject"),
       subject_id: subjects.length > 0 ? subjects[0]._id : "",
       startTime: "12:00",
       endTime: "13:00",
       room: "TBD",
-      teacher: t('manage_schedule.assign_teacher', "Assign Teacher"),
+      teacher: t("manage_schedule.assign_teacher", "Assign Teacher"),
       day: activeDay,
       status: "Pending",
     };
     setScheduleData([...scheduleData, newClass]);
+    setHasUnsavedChanges(true);
   };
   const handleDeleteClass = (id) => {
-    if (window.confirm(t('manage_schedule.confirm_delete_class', "Are you sure you want to delete this class?"))) {
+    if (
+      window.confirm(
+        t(
+          "manage_schedule.confirm_delete_class",
+          "Are you sure you want to delete this class?",
+        ),
+      )
+    ) {
       setScheduleData((prev) => prev.filter((item) => item.id !== id));
+      setHasUnsavedChanges(true);
     }
   };
   const openEditModal = (cls) => {
@@ -282,6 +394,7 @@ export default function ManageSchedule() {
     setScheduleData((prev) =>
       prev.map((item) => (item.id === currentClass.id ? currentClass : item)),
     );
+    setHasUnsavedChanges(true);
     setIsEditModalOpen(false);
     setCurrentClass(null);
   };
@@ -297,7 +410,7 @@ export default function ManageSchedule() {
 
     const newTemplate = {
       id: Date.now(),
-      name: `${t('manage_schedule.template', 'Template')} ${templates.length + 1}`,
+      name: `${t("manage_schedule.template", "Template")} ${templates.length + 1}`,
       data: templateData,
       createdAt: new Date().toISOString(),
       totalClasses: scheduleData.length,
@@ -317,13 +430,16 @@ export default function ManageSchedule() {
 
   const applyTemplate = (template) => {
     if (!template.data) {
-      alert(t('manage_schedule.template_no_data', "Template has no data"));
+      alert(t("manage_schedule.template_no_data", "Template has no data"));
       return;
     }
 
     if (
       !window.confirm(
-        t('manage_schedule.confirm_apply_template', { name: template.name, defaultValue: `Apply "${template.name}"? This will replace classes for all days included in the template.` })
+        t("manage_schedule.confirm_apply_template", {
+          name: template.name,
+          defaultValue: `Apply "${template.name}"? This will replace classes for all days included in the template.`,
+        }),
       )
     ) {
       return;
@@ -345,13 +461,23 @@ export default function ManageSchedule() {
     });
 
     setScheduleData([...filteredSchedule, ...newClasses]);
+    setHasUnsavedChanges(true);
     setShowTemplates(false);
-    alert(t('manage_schedule.template_applied', "Template applied! Don't forget to click 'Save schedule' to persist changes."));
+    alert(
+      t(
+        "manage_schedule.template_applied",
+        "Template applied! Don't forget to click 'Save schedule' to persist changes.",
+      ),
+    );
   };
 
-
   const deleteTemplate = (templateId) => {
-    if (!window.confirm(t('manage_schedule.confirm_delete_template', "Delete this template?"))) return;
+    if (
+      !window.confirm(
+        t("manage_schedule.confirm_delete_template", "Delete this template?"),
+      )
+    )
+      return;
 
     const updatedTemplates = templates.filter((t) => t.id !== templateId);
     setTemplates(updatedTemplates);
@@ -366,14 +492,21 @@ export default function ManageSchedule() {
       {saveTemplateNotification && (
         <div className="fixed top-4 right-4 z-50 bg-[var(--success)] text-[var(--text-on-primary)] px-4 py-3 rounded-lg shadow-lg flex items-center gap-2 animate-in slide-in-from-top duration-300">
           <CheckCircle size={20} />
-          <span>{t('manage_schedule.saved_as', { name: saveTemplateNotification, defaultValue: `Saved as ${saveTemplateNotification}!` })}</span>
+          <span>
+            {t("manage_schedule.saved_as", {
+              name: saveTemplateNotification,
+              defaultValue: `Saved as ${saveTemplateNotification}!`,
+            })}
+          </span>
         </div>
       )}
       {isEditModalOpen && currentClass && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay)] backdrop-blur-sm animate-in fade-in duration-200">
           <div className="bg-[var(--bg-card)] border border-[var(--border-color)] w-full max-w-md p-6 rounded-2xl shadow-2xl space-y-4">
             <div className="flex justify-between items-center border-b border-[var(--border-color)] pb-3">
-              <h3 className="text-xl font-bold">{t('manage_schedule.edit_class', 'Edit Class')}</h3>
+              <h3 className="text-xl font-bold">
+                {t("manage_schedule.edit_class", "Edit Class")}
+              </h3>
               <button
                 onClick={() => setIsEditModalOpen(false)}
                 className="text-[var(--text-body)] hover:text-[var(--text-main)]"
@@ -385,21 +518,25 @@ export default function ManageSchedule() {
             <div className="space-y-3">
               <div>
                 <label className="block text-sm font-medium mb-1">
-                  {t('manage_schedule.subject_name', "Subject Name")}
+                  {t("manage_schedule.subject_name", "Subject Name")}
                 </label>
                 <select
                   value={currentClass.subject_id || ""}
                   onChange={(e) => {
-                    const selectedSubject = subjects.find(s => s._id === e.target.value);
-                    setCurrentClass({ 
-                      ...currentClass, 
+                    const selectedSubject = subjects.find(
+                      (s) => s._id === e.target.value,
+                    );
+                    setCurrentClass({
+                      ...currentClass,
                       subject_id: e.target.value,
-                      title: selectedSubject ? selectedSubject.name : "" 
+                      title: selectedSubject ? selectedSubject.name : "",
                     });
                   }}
                   className="w-full bg-[var(--bg-primary)] border border-[var(--border-color)] rounded-lg px-3 py-2 outline-none focus:ring-2 ring-[var(--primary)]"
                 >
-                  <option value="" disabled>Select a subject</option>
+                  <option value="" disabled>
+                    Select a subject
+                  </option>
                   {subjects.map((sub) => (
                     <option key={sub._id} value={sub._id}>
                       {sub.name}
@@ -410,7 +547,7 @@ export default function ManageSchedule() {
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-sm font-medium mb-1">
-                    {t('manage_schedule.start_time', "Start Time")}
+                    {t("manage_schedule.start_time", "Start Time")}
                   </label>
                   <input
                     type="time"
@@ -426,7 +563,7 @@ export default function ManageSchedule() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium mb-1">
-                    {t('manage_schedule.end_time', "End Time")}
+                    {t("manage_schedule.end_time", "End Time")}
                   </label>
                   <input
                     type="time"
@@ -443,7 +580,9 @@ export default function ManageSchedule() {
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-sm font-medium mb-1">{t('manage_schedule.room', "Room")}</label>
+                  <label className="block text-sm font-medium mb-1">
+                    {t("manage_schedule.room", "Room")}
+                  </label>
                   <input
                     type="text"
                     value={currentClass.room}
@@ -455,7 +594,7 @@ export default function ManageSchedule() {
                 </div>
                 <div>
                   <label className="block text-sm font-medium mb-1">
-                    {t('manage_schedule.teacher', "Teacher")}
+                    {t("manage_schedule.teacher", "Teacher")}
                   </label>
                   <input
                     type="text"
@@ -477,13 +616,13 @@ export default function ManageSchedule() {
                 onClick={() => setIsEditModalOpen(false)}
                 className="px-4 py-2 text-sm font-medium text-[var(--text-body)] hover:bg-[var(--bg-secondary)] rounded-lg transition"
               >
-                {t('common.cancel', "Cancel")}
+                {t("common.cancel", "Cancel")}
               </button>
               <button
                 onClick={saveEditedClass}
                 className="px-4 py-2 text-sm font-medium bg-[var(--primary)] text-[var(--text-on-primary)] rounded-lg shadow-sm hover:opacity-90 transition flex items-center gap-2"
               >
-                <Save size={16} /> {t('common.save_changes', "Save Changes")}
+                <Save size={16} /> {t("common.save_changes", "Save Changes")}
               </button>
             </div>
           </div>
@@ -533,7 +672,7 @@ export default function ManageSchedule() {
                 onClick={() => setPreviewTemplate(null)}
                 className="px-4 py-2 border border-[var(--border-color)] rounded-lg hover:bg-[var(--bg-secondary)] transition"
               >
-                {t('common.close', "Close")}
+                {t("common.close", "Close")}
               </button>
               <button
                 onClick={() => {
@@ -542,7 +681,7 @@ export default function ManageSchedule() {
                 }}
                 className="px-4 py-2 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-lg hover:opacity-90 transition"
               >
-                {t('manage_schedule.apply_template', "Apply Template")}
+                {t("manage_schedule.apply_template", "Apply Template")}
               </button>
             </div>
           </div>
@@ -553,17 +692,32 @@ export default function ManageSchedule() {
         {/* HEADER */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <h1 className="text-3xl font-bold">{t('manage_schedule.title', "Manage schedule")}</h1>
+            <h1 className="text-3xl font-bold">
+              {t("manage_schedule.title", "Manage schedule")}
+            </h1>
             <p className="text-[var(--text-body)] mt-1">
-              {t('manage_schedule.editing_schedule_for', { day: activeDay, defaultValue: `Editing schedule for ${activeDay}` })}
+              {t("manage_schedule.editing_schedule_for", {
+                day: activeDay,
+                defaultValue: `Editing schedule for ${activeDay}`,
+              })}
             </p>
           </div>
           <div className="flex items-center gap-3">
             <button
-              onClick={handleSave}
-              className="px-6 py-2.5 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-xl font-semibold shadow-sm transition active:scale-95"
+              onClick={handleOpenImport}
+              className="flex items-center gap-2 px-4 py-2.5 bg-[var(--bg-card)] border border-[var(--border-color)] hover:bg-[var(--bg-secondary)] text-[var(--text-main)] rounded-xl font-semibold shadow-sm transition active:scale-95"
             >
-              {t('manage_schedule.save_schedule', "Save schedule")}
+              <Upload size={18} />
+              {t("manage_schedule.import_calendar", "Import calendar")}
+            </button>
+            <button
+              onClick={handleSave}
+              disabled={isRefreshingImport}
+              className="px-6 py-2.5 bg-[var(--primary)] text-[var(--text-on-primary)] rounded-xl font-semibold shadow-sm transition active:scale-95 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {isRefreshingImport
+                ? t("manage_schedule.refreshing", "Refreshing...")
+                : t("manage_schedule.save_schedule", "Save schedule")}
             </button>
           </div>
         </div>
@@ -594,7 +748,7 @@ export default function ManageSchedule() {
                 onClick={handleAddClass}
                 className="w-full sm:w-auto flex items-center justify-center gap-2 bg-[var(--primary)] text-[var(--text-on-primary)] px-4 py-2 rounded-lg text-sm font-medium"
               >
-                <Plus size={16} /> {t('manage_schedule.add_class', "Add class")}
+                <Plus size={16} /> {t("manage_schedule.add_class", "Add class")}
               </button>
             </div>
 
@@ -611,14 +765,17 @@ export default function ManageSchedule() {
                       <button
                         onClick={() => openEditModal(cls)}
                         className="p-1.5 text-[var(--text-body)] hover:text-[var(--primary)] hover:bg-[var(--bg-secondary)] rounded-md transition"
-                        title={t('manage_schedule.edit_class', "Edit Class")}
+                        title={t("manage_schedule.edit_class", "Edit Class")}
                       >
                         <Edit2 size={16} />
                       </button>
                       <button
                         onClick={() => handleDeleteClass(cls.id)}
                         className="p-1.5 text-[var(--text-body)] hover:text-[var(--danger)] hover:bg-[var(--danger)]/10 rounded-md transition"
-                        title={t('manage_schedule.delete_class', "Delete Class")}
+                        title={t(
+                          "manage_schedule.delete_class",
+                          "Delete Class",
+                        )}
                       >
                         <Trash2 size={16} />
                       </button>
@@ -630,7 +787,7 @@ export default function ManageSchedule() {
 
                   <div className="flex justify-between items-end border-t border-[var(--border-color)] pt-3">
                     <p className="text-sm text-[var(--text-body)]">
-                      {t('manage_schedule.subject_room', "Room")}{" "}
+                      {t("manage_schedule.subject_room", "Room")}{" "}
                       <span className="text-[var(--text-main)] font-semibold">
                         {cls.room}
                       </span>{" "}
@@ -649,7 +806,10 @@ export default function ManageSchedule() {
               {filteredClasses.length === 0 && (
                 <div className="col-span-full py-12 text-center border-2 border-dashed border-[var(--border-color)] rounded-xl">
                   <p className="text-[var(--text-body)]">
-                    {t('manage_schedule.no_classes', { day: activeDay, defaultValue: `No classes scheduled for ${activeDay}.` })}
+                    {t("manage_schedule.no_classes", {
+                      day: activeDay,
+                      defaultValue: `No classes scheduled for ${activeDay}.`,
+                    })}
                   </p>
                 </div>
               )}
@@ -662,120 +822,152 @@ export default function ManageSchedule() {
             <div className="bg-[var(--bg-card)] p-4 sm:p-6 rounded-2xl border border-[var(--border-color)] shadow-sm">
               <div className="mb-6">
                 <h3 className="text-lg font-bold text-[var(--text-main)]">
-                  {t('manage_schedule.calendar_overview', "Calendar overview")}
+                  {t("manage_schedule.calendar_overview", "Calendar overview")}
                 </h3>
-                <p className="text-sm text-[var(--text-body)]">{t('manage_schedule.manage_holidays', "Manage holidays and events")}</p>
+                <p className="text-sm text-[var(--text-body)]">
+                  {t(
+                    "manage_schedule.manage_holidays",
+                    "Manage holidays and events",
+                  )}
+                </p>
               </div>
               <div className="flex items-center justify-between mb-4 bg-[var(--bg-secondary)] p-1 rounded-xl">
-                 <button onClick={handlePrevMonth} className="p-2 hover:bg-[var(--bg-card)] hover:text-[var(--primary)] rounded-lg transition text-[var(--text-body)]">
-                    <ChevronLeft size={18} />
-                 </button>
+                <button
+                  onClick={handlePrevMonth}
+                  className="p-2 hover:bg-[var(--bg-card)] hover:text-[var(--primary)] rounded-lg transition text-[var(--text-body)]"
+                >
+                  <ChevronLeft size={18} />
+                </button>
 
-                 <div className="relative">
-                    <button 
-                      onClick={togglePicker}
-                      className="flex items-center gap-2 px-4 py-2 rounded-lg hover:bg-[var(--bg-card)] transition font-bold text-[var(--text-main)]"
-                    >
-                      {formatMonthYear(currentDate)}
-                      <ChevronDown size={14} className={`transition-transform duration-200 ${isPickerOpen ? "rotate-180" : ""}`} />
-                    </button>
-                    {isPickerOpen && (
-                      <div className="absolute top-12 left-1/2 -translate-x-1/2 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-xl shadow-2xl z-50 w-[340px] p-4 animate-in zoom-in-95 duration-100">
-                        <div className="flex gap-4 h-[280px]">
-                           {/* Left: Months */}
-                           <div className="flex-1 overflow-y-auto">
-                              <h4 className="text-xs font-bold text-[var(--text-body)] uppercase mb-2 sticky top-0 bg-[var(--bg-card)]">{t('manage_schedule.month', "Month")}</h4>
-                              <div className="grid grid-cols-1 gap-1">
-                                {months.map((m, idx) => (
-                                  <button 
-                                    key={m} 
-                                    type="button"
-                                    onClick={() =>
-                                       handleMonthSelect(idx)}
-                                    className={`text-sm px-3 py-1.5 rounded-lg text-left transition ${currentDate.getMonth() === idx ? "bg-[var(--primary)] text-[var(--text-on-primary)]" : "hover:bg-[var(--bg-secondary)]"}`}
-                                  >
-                                    {m}
-                                  </button>
-                                ))}
-                              </div>
-                           </div>
-
-                           {/* Divider */}
-                           <div className="w-[1px] bg-[var(--border-color)] h-full"></div>
-                           <div className="w-24 overflow-y-auto custom-scrollbar" ref={yearScrollRef}>
-                              <h4 className="text-xs font-bold text-[var(--text-body)] uppercase mb-2 sticky top-0 bg-[var(--bg-card)]">{t('manage_schedule.year', "Year")}</h4>
-                              <div className="space-y-1">
-                                {years.map((year) => (
-                                  <button 
-                                    key={year} 
-                                    type="button"
-                                    data-selected={currentDate.getFullYear() === year}
-                                    onClick={() => handleYearSelect(year)}
-                                    className={`block w-full text-sm px-2 py-1.5 rounded-lg text-center transition ${currentDate.getFullYear() === year ? "bg-[var(--primary)] text-[var(--text-on-primary)]" : "hover:bg-[var(--bg-secondary)]"}`}
-                                  >
-                                    {year}
-                                  </button>
-                                ))}
-                              </div>
-                           </div>
+                <div className="relative">
+                  <button
+                    onClick={togglePicker}
+                    className="flex items-center gap-2 px-4 py-2 rounded-lg hover:bg-[var(--bg-card)] transition font-bold text-[var(--text-main)]"
+                  >
+                    {formatMonthYear(currentDate)}
+                    <ChevronDown
+                      size={14}
+                      className={`transition-transform duration-200 ${isPickerOpen ? "rotate-180" : ""}`}
+                    />
+                  </button>
+                  {isPickerOpen && (
+                    <div className="absolute top-12 left-1/2 -translate-x-1/2 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-xl shadow-2xl z-50 w-[340px] p-4 animate-in zoom-in-95 duration-100">
+                      <div className="flex gap-4 h-[280px]">
+                        {/* Left: Months */}
+                        <div className="flex-1 overflow-y-auto">
+                          <h4 className="text-xs font-bold text-[var(--text-body)] uppercase mb-2 sticky top-0 bg-[var(--bg-card)]">
+                            {t("manage_schedule.month", "Month")}
+                          </h4>
+                          <div className="grid grid-cols-1 gap-1">
+                            {months.map((m, idx) => (
+                              <button
+                                key={m}
+                                type="button"
+                                onClick={() => handleMonthSelect(idx)}
+                                className={`text-sm px-3 py-1.5 rounded-lg text-left transition ${currentDate.getMonth() === idx ? "bg-[var(--primary)] text-[var(--text-on-primary)]" : "hover:bg-[var(--bg-secondary)]"}`}
+                              >
+                                {m}
+                              </button>
+                            ))}
+                          </div>
                         </div>
-                        
-                        {/* Footer Close */}
-                        <div className="mt-3 pt-3 border-t border-[var(--border-color)]">
-                           <button 
-                             onClick={() => setIsPickerOpen(false)}
-                             className="w-full py-1.5 text-xs font-bold text-[var(--primary)] hover:bg-[var(--bg-secondary)] rounded-lg"
-                           >
-                             {t('common.close', "Close")}
-                           </button>
+
+                        {/* Divider */}
+                        <div className="w-[1px] bg-[var(--border-color)] h-full"></div>
+                        <div
+                          className="w-24 overflow-y-auto custom-scrollbar"
+                          ref={yearScrollRef}
+                        >
+                          <h4 className="text-xs font-bold text-[var(--text-body)] uppercase mb-2 sticky top-0 bg-[var(--bg-card)]">
+                            {t("manage_schedule.year", "Year")}
+                          </h4>
+                          <div className="space-y-1">
+                            {years.map((year) => (
+                              <button
+                                key={year}
+                                type="button"
+                                data-selected={
+                                  currentDate.getFullYear() === year
+                                }
+                                onClick={() => handleYearSelect(year)}
+                                className={`block w-full text-sm px-2 py-1.5 rounded-lg text-center transition ${currentDate.getFullYear() === year ? "bg-[var(--primary)] text-[var(--text-on-primary)]" : "hover:bg-[var(--bg-secondary)]"}`}
+                              >
+                                {year}
+                              </button>
+                            ))}
+                          </div>
                         </div>
                       </div>
-                    )}
-                 </div>
 
-                 <button onClick={handleNextMonth} className="p-2 hover:bg-[var(--bg-card)] hover:text-[var(--primary)] rounded-lg transition text-[var(--text-body)]">
-                    <ChevronRight size={18} />
-                 </button>
+                      {/* Footer Close */}
+                      <div className="mt-3 pt-3 border-t border-[var(--border-color)]">
+                        <button
+                          onClick={() => setIsPickerOpen(false)}
+                          className="w-full py-1.5 text-xs font-bold text-[var(--primary)] hover:bg-[var(--bg-secondary)] rounded-lg"
+                        >
+                          {t("common.close", "Close")}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  onClick={handleNextMonth}
+                  className="p-2 hover:bg-[var(--bg-card)] hover:text-[var(--primary)] rounded-lg transition text-[var(--text-body)]"
+                >
+                  <ChevronRight size={18} />
+                </button>
               </div>
 
               {/* CALENDAR GRID */}
               <div className="grid grid-cols-7 gap-y-3 sm:gap-y-4 gap-x-1 sm:gap-x-2 text-center text-xs sm:text-sm mb-2">
                 {[
-                  t('days.short.sun', "Sun"), 
-                  t('days.short.mon', "Mon"), 
-                  t('days.short.tue', "Tue"), 
-                  t('days.short.wed', "Wed"), 
-                  t('days.short.thu', "Thu"), 
-                  t('days.short.fri', "Fri"), 
-                  t('days.short.sat', "Sat")
+                  t("days.short.sun", "Sun"),
+                  t("days.short.mon", "Mon"),
+                  t("days.short.tue", "Tue"),
+                  t("days.short.wed", "Wed"),
+                  t("days.short.thu", "Thu"),
+                  t("days.short.fri", "Fri"),
+                  t("days.short.sat", "Sat"),
                 ].map((d) => (
-                  <span key={d} className="text-xs font-medium text-[var(--text-body)]">{d}</span>
+                  <span
+                    key={d}
+                    className="text-xs font-medium text-[var(--text-body)]"
+                  >
+                    {d}
+                  </span>
                 ))}
               </div>
               <div className="grid grid-cols-7 gap-1 sm:gap-2 text-xs sm:text-sm">
                 {getCalendarDays().map((day, idx) => {
-                  if(!day) return <div key={idx} className="h-8 w-8"/>;
+                  if (!day) return <div key={idx} className="h-8 w-8" />;
                   const today = new Date();
-                  const isToday = day === today.getDate() && currentDate.getMonth() === today.getMonth() && currentDate.getFullYear() === today.getFullYear();
+                  const isToday =
+                    day === today.getDate() &&
+                    currentDate.getMonth() === today.getMonth() &&
+                    currentDate.getFullYear() === today.getFullYear();
                   const year = currentDate.getFullYear();
                   const month = currentDate.getMonth();
                   const sunday = isSunday(day, month, year);
                   const holiday = isHoliday(day, month, year);
                   const examDay = isExamDay(day, month, year);
                   const label = getDateLabel(day, month, year);
-                  
-                  let bgClass = "text-[var(--text-main)] hover:bg-[var(--bg-secondary)]";
+
+                  let bgClass =
+                    "text-[var(--text-main)] hover:bg-[var(--bg-secondary)]";
                   if (isToday) {
-                    bgClass = "bg-[var(--primary)] text-[var(--text-on-primary)] font-bold shadow-md";
+                    bgClass =
+                      "bg-[var(--primary)] text-[var(--text-on-primary)] font-bold shadow-md";
                   } else if (holiday || sunday) {
                     bgClass = "bg-red-500 text-white font-semibold";
                   } else if (examDay) {
                     bgClass = "bg-yellow-500 text-black font-semibold";
                   }
-                  
+
                   return (
                     <div key={idx} className="flex justify-center">
-                      <span 
+                      <span
                         className={`h-7 w-7 sm:h-8 sm:w-8 flex items-center justify-center rounded-lg transition cursor-pointer text-xs sm:text-sm ${bgClass}`}
                         title={label}
                       >
@@ -787,19 +979,27 @@ export default function ManageSchedule() {
               </div>
 
               <div className="mt-4 pt-3 border-t border-[var(--border-color)] space-y-2">
-                <p className="text-xs font-semibold text-[var(--text-body)] uppercase">{t('manage_schedule.legend', 'Legend')}</p>
+                <p className="text-xs font-semibold text-[var(--text-body)] uppercase">
+                  {t("manage_schedule.legend", "Legend")}
+                </p>
                 <div className="flex flex-wrap gap-3 text-xs">
                   <div className="flex items-center gap-1.5">
                     <span className="h-4 w-4 rounded bg-red-500"></span>
-                    <span className="text-[var(--text-body)]">{t('manage_schedule.holiday_sunday', 'Holiday/Sunday')}</span>
+                    <span className="text-[var(--text-body)]">
+                      {t("manage_schedule.holiday_sunday", "Holiday/Sunday")}
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="h-4 w-4 rounded bg-yellow-500"></span>
-                    <span className="text-[var(--text-body)]">{t('manage_schedule.exam_day', 'Exam Day')}</span>
+                    <span className="text-[var(--text-body)]">
+                      {t("manage_schedule.exam_day", "Exam Day")}
+                    </span>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="h-4 w-4 rounded bg-[var(--primary)]"></span>
-                    <span className="text-[var(--text-body)]">{t('manage_schedule.today', 'Today')}</span>
+                    <span className="text-[var(--text-body)]">
+                      {t("manage_schedule.today", "Today")}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -812,10 +1012,13 @@ export default function ManageSchedule() {
             >
               <div>
                 <h4 className="font-bold text-[var(--text-main)] text-sm">
-                  {t('manage_schedule.holidays_title', "Holidays")}
+                  {t("manage_schedule.holidays_title", "Holidays")}
                 </h4>
                 <p className="text-xs text-[var(--text-body)] mt-0.5">
-                  {t('manage_schedule.holidays_desc', "Manage non-instructional days")}
+                  {t(
+                    "manage_schedule.holidays_desc",
+                    "Manage non-instructional days",
+                  )}
                 </p>
               </div>
               <CalendarDays size={18} className="text-[var(--text-body)]" />
@@ -828,10 +1031,13 @@ export default function ManageSchedule() {
             >
               <div>
                 <h4 className="font-bold text-[var(--text-main)] text-sm">
-                  {t('manage_schedule.exam_days', "Exam days")}
+                  {t("manage_schedule.exam_days", "Exam days")}
                 </h4>
                 <p className="text-xs text-[var(--text-body)] mt-0.5">
-                  {t('manage_schedule.exam_desc', "Override schedule for exams")}
+                  {t(
+                    "manage_schedule.exam_desc",
+                    "Override schedule for exams",
+                  )}
                 </p>
               </div>
               <CalendarIcon size={18} className="text-[var(--text-body)]" />
@@ -844,10 +1050,13 @@ export default function ManageSchedule() {
             >
               <div>
                 <h4 className="font-bold text-[var(--text-main)] text-sm">
-                  {t('manage_schedule.custom_templates', "Custom templates")}
+                  {t("manage_schedule.custom_templates", "Custom templates")}
                 </h4>
                 <p className="text-xs text-[var(--text-body)] mt-0.5">
-                  {t('manage_schedule.templates_desc', "Save and reuse schedule presets")}
+                  {t(
+                    "manage_schedule.templates_desc",
+                    "Save and reuse schedule presets",
+                  )}
                 </p>
               </div>
               <Folder size={18} className="text-[var(--text-body)]" />
@@ -860,7 +1069,9 @@ export default function ManageSchedule() {
           isOpen={holidaysModalOpen}
           onClose={() => {
             setHolidaysModalOpen(false);
-            getHolidays().then(data => setHolidays(data.holidays || [])).catch(console.error);
+            getHolidays()
+              .then((data) => setHolidays(data.holidays || []))
+              .catch(console.error);
           }}
         />
 
@@ -868,8 +1079,16 @@ export default function ManageSchedule() {
           isOpen={examModalOpen}
           onClose={() => {
             setExamModalOpen(false);
-            getExams().then(data => setExams(data.exams || [])).catch(console.error);
+            getExams()
+              .then((data) => setExams(data.exams || []))
+              .catch(console.error);
           }}
+        />
+
+        <CalendarImportModal
+          isOpen={importModalOpen}
+          onClose={() => setImportModalOpen(false)}
+          onImported={refreshAfterImport}
         />
 
         {/* Templates Modal */}
@@ -878,7 +1097,7 @@ export default function ManageSchedule() {
             <div className="bg-[var(--bg-card)] w-full max-w-lg rounded-2xl p-6 shadow-xl border border-[var(--border-color)]">
               <div className="flex justify-between items-center mb-6">
                 <h3 className="font-bold text-lg text-[var(--text-main)]">
-                  {t('manage_schedule.custom_templates', "Custom Templates")}
+                  {t("manage_schedule.custom_templates", "Custom Templates")}
                 </h3>
                 <button
                   onClick={() => setShowTemplates(false)}
@@ -891,7 +1110,10 @@ export default function ManageSchedule() {
               <div className="space-y-3">
                 {templates.length === 0 ? (
                   <p className="text-sm text-[var(--text-body)] bg-[var(--bg-secondary)] p-4 rounded-lg">
-                    {t('manage_schedule.no_templates_saved', "No templates saved yet. Create your schedule for the week, then save it as a template to reuse later.")}
+                    {t(
+                      "manage_schedule.no_templates_saved",
+                      "No templates saved yet. Create your schedule for the week, then save it as a template to reuse later.",
+                    )}
                   </p>
                 ) : (
                   <div className="space-y-2 max-h-96 overflow-y-auto">
@@ -904,7 +1126,11 @@ export default function ManageSchedule() {
                           <div className="flex items-center gap-2">
                             <span className="text-sm font-bold">{t.name}</span>
                             <span className="text-xs bg-[var(--primary)]/10 text-[var(--primary)] px-2 py-0.5 rounded">
-                              {t.totalClasses} {t('manage_schedule.classes_lowercase', "classes")}
+                              {t.totalClasses}{" "}
+                              {t(
+                                "manage_schedule.classes_lowercase",
+                                "classes",
+                              )}
                             </span>
                           </div>
                           <div className="text-xs text-[var(--text-body)] mt-1">
@@ -915,21 +1141,27 @@ export default function ManageSchedule() {
                           <button
                             className="text-xs bg-[var(--bg-secondary)] text-[var(--text-main)] px-3 py-1.5 rounded hover:bg-[var(--primary)]/10 transition flex items-center gap-1"
                             onClick={() => setPreviewTemplate(t)}
-                            title={t('manage_schedule.preview_template', "Preview template")}
+                            title={t(
+                              "manage_schedule.preview_template",
+                              "Preview template",
+                            )}
                           >
                             <Eye size={14} />
-                            {t('manage_schedule.preview', "Preview")}
+                            {t("manage_schedule.preview", "Preview")}
                           </button>
                           <button
                             className="text-xs bg-[var(--primary)] text-[var(--text-on-primary)] px-3 py-1.5 rounded hover:opacity-90 transition"
                             onClick={() => applyTemplate(t)}
                           >
-                            {t('manage_schedule.apply', "Apply")}
+                            {t("manage_schedule.apply", "Apply")}
                           </button>
                           <button
                             className="text-xs text-[var(--danger)] hover:bg-[var(--danger)]/10 px-2 py-1.5 rounded transition"
                             onClick={() => deleteTemplate(t.id)}
-                            title={t('manage_schedule.delete_template', "Delete template")}
+                            title={t(
+                              "manage_schedule.delete_template",
+                              "Delete template",
+                            )}
                           >
                             <Trash2 size={14} />
                           </button>
@@ -944,7 +1176,10 @@ export default function ManageSchedule() {
                   onClick={saveTemplate}
                 >
                   <Save size={18} />
-                  {t('manage_schedule.save_week_as_template', "Save current week as template")}
+                  {t(
+                    "manage_schedule.save_week_as_template",
+                    "Save current week as template",
+                  )}
                 </button>
               </div>
             </div>
