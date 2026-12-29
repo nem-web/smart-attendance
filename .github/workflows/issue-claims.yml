@@ -21,45 +21,13 @@ jobs:
       queue: max
 
     steps:
-      - name: Automatically assign eligible contributor
+      - name: Automatically assign eligible commenter
         uses: actions/github-script@v8
         with:
           script: |
             const { owner, repo } = context.repo;
             const issue_number = context.issue.number;
             const login = context.payload.comment.user.login;
-
-            const rawBody = context.payload.comment.body || '';
-
-            // Normalize Markdown links and formatting.
-            const body = rawBody
-              .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-              .replace(/[*_`~]/g, ' ')
-              .replace(/\s+/g, ' ')
-              .trim();
-
-            // Recognize explicit self-assignment requests anywhere
-            // in the comment, not just when the whole comment is
-            // a short command.
-            const patterns = [
-              /(?:^|\s)\/assign(?:\s|$)/i,
-              /\bassign\s+me\b/i,
-              /\bassign\s+(?:this\s+issue|the\s+issue|this\s+one|this|it)\s+to\s+me\b/i,
-              /\bbe assigned\s+(?:to|on)\s+(?:this\s+issue|the issue|this|it)\b/i
-            ];
-
-            const negativeRequest =
-              /\b(?:don't|dont|do not|never)\b[\s\S]{0,25}\bassign(?:ed)?\b/i
-                .test(body);
-
-            const wantsAssignment =
-              !negativeRequest &&
-              patterns.some(pattern => pattern.test(body));
-
-            if (!wantsAssignment) {
-              core.info('No self-assignment request detected.');
-              return;
-            }
 
             const reply = async message => {
               await github.rest.issues.createComment({
@@ -70,10 +38,10 @@ jobs:
               });
             };
 
-            const isOnHold = issue =>
+            const hasLabel = (issue, name) =>
               (issue.labels || []).some(label =>
                 (typeof label === 'string' ? label : label.name)
-                  ?.toLowerCase() === 'on-hold'
+                  ?.toLowerCase() === name.toLowerCase()
               );
 
             const { data: issue } = await github.rest.issues.get({
@@ -82,31 +50,31 @@ jobs:
               issue_number
             });
 
-            if (isOnHold(issue)) {
+            if (issue.state !== 'open') {
+              core.info('Issue is closed; skipping assignment.');
+              return;
+            }
+
+            if (hasLabel(issue, 'on-hold')) {
               await reply(
-                'this issue is currently on hold and cannot be claimed until its dependencies are complete.'
+                'this issue is on hold until its dependencies are complete, so it cannot be claimed yet.'
               );
               return;
             }
 
-            if (issue.state !== 'open') {
-              await reply('this issue is closed and cannot be claimed.');
-              return;
-            }
-
             if (issue.assignees.length > 0) {
-              if (issue.assignees.some(a => a.login === login)) {
-                await reply('you are already assigned to this issue.');
+              if (issue.assignees.some(a => a.login.toLowerCase() === login.toLowerCase())) {
+                core.info(`@${login} is already assigned to this issue.`);
               } else {
-                await reply(
-                  `this issue is already assigned to ${issue.assignees.map(a => '@' + a.login).join(', ')}.`
+                core.info(
+                  `Issue is already assigned to ${issue.assignees.map(a => '@' + a.login).join(', ')}.`
                 );
               }
               return;
             }
 
-            // Detect an open PR by this contributor which references
-            // an existing assigned issue.
+            // An assignee may claim another issue only when every previous
+            // open assignment has an open PR authored by that contributor.
             async function hasOpenPR(number) {
               const result = await github.graphql(`
                 query($owner: String!, $repo: String!, $number: Int!) {
@@ -139,11 +107,10 @@ jobs:
               return nodes.some(item =>
                 item.source?.__typename === 'PullRequest' &&
                 item.source.state === 'OPEN' &&
-                item.source.author?.login === login
+                item.source.author?.login.toLowerCase() === login.toLowerCase()
               );
             }
 
-            // Find other open issues assigned to this contributor.
             const assignedIssues = await github.paginate(
               github.rest.issues.listForRepo,
               {
@@ -167,11 +134,10 @@ jobs:
               }
             }
 
-            // Never take away old assignments during a claim request.
             if (pending.length > 0) {
               await reply(
-                `you already have pending assignments: ${pending.map(n => '#' + n).join(', ')}. ` +
-                `Please submit an open PR referencing the existing issue before claiming another.`
+                `you already have open assignments without an open PR: ${pending.map(n => '#' + n).join(', ')}. ` +
+                'Please open a PR for the existing assignment before claiming another issue.'
               );
               return;
             }
@@ -193,27 +159,28 @@ jobs:
               return;
             }
 
-            // Recheck immediately before assigning to reduce race conditions.
+            // Recheck issue state, hold label, and assignment immediately
+            // before assigning to avoid stale reads and races.
             const { data: latest } = await github.rest.issues.get({
               owner,
               repo,
               issue_number
             });
 
-            if (isOnHold(latest)) {
+            if (latest.state !== 'open') {
+              core.info('Issue closed before assignment; skipping.');
+              return;
+            }
+
+            if (hasLabel(latest, 'on-hold')) {
               await reply(
                 'this issue was put on hold and cannot be claimed until its dependencies are complete.'
               );
               return;
             }
 
-            if (latest.state !== 'open') {
-              await reply('this issue is closed and cannot be claimed.');
-              return;
-            }
-
             if (latest.assignees.length > 0) {
-              await reply('this issue has already been assigned.');
+              core.info('Issue was assigned before this claim completed; skipping.');
               return;
             }
 
