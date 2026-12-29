@@ -8,7 +8,7 @@ from bson import ObjectId
 from pywebpush import WebPushException
 
 from app.services import push_service
-from app.utils.jwt_token import create_jwt, hash_session_id
+from app.utils.jwt_token import create_access_token, hash_session_id
 
 ENDPOINT = "https://fcm.googleapis.com/fcm/send/browser-1"
 SUBSCRIPTION = {"endpoint": ENDPOINT, "keys": {"p256dh": "key", "auth": "secret"}}
@@ -174,7 +174,7 @@ async def test_only_the_current_session_logout_removes_subscriptions(
         {"$set": {"current_active_session": hash_session_id("new")}},
     )
 
-    token = create_jwt(str(user_id), "student", session_id=session)
+    token = create_access_token(str(user_id), "student", session_id=session)
     response = await client.post(
         "/auth/logout", headers={"Authorization": f"Bearer {token}"}
     )
