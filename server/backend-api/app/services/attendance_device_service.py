@@ -1,37 +1,28 @@
 """Exclusive attendance-device credential lifecycle (issue #638).
 
-Existing WebAuthn credentials live in ``users.webauthn_credentials`` (an
-embedded array), which cannot carry the unique indexes exclusivity
-needs.  This module therefore keeps a registry collection,
-``attendance_device_credentials``, as the source of truth for QR
-attendance ownership, and mirrors ``status`` back into the embedded
-array so the existing authentication path can reject revoked
-credentials.  Legacy embedded credentials (no ``status``) are treated as
-active and are adopted into the registry on first status/enrollment
-check; they are revoked, never deleted, and ``trusted_device_id`` is
-left untouched (non-destructive migration).
+Registry collection ``attendance_device_credentials`` is the source of
+truth for QR attendance ownership; status is mirrored into the legacy
+embedded ``users.webauthn_credentials`` array, and authentication also
+checks the registry, so a stale mirror cannot resurrect a revoked
+credential.  Legacy embedded credentials are adopted (first active,
+extras revoked, nothing deleted) and ``trusted_device_id`` is untouched.
 
-Invariants are enforced by MongoDB indexes (see ``app.db.indexes``),
-not check-then-insert alone, so concurrent attempts cannot both win:
-unique ``credential_id_hash``; partial unique ``user_id`` where status
-is ``active``; partial unique ``user_id`` where status is ``pending``.
-Replacement is staged ``pending``, the previous credential is revoked,
-and only then is the replacement activated.
+Unique/partial indexes (app.db.indexes) enforce one owner per
+credential and one active + one pending claim per student under
+concurrency.  Replacement is staged ``pending`` (with expiry), the
+previous credential is revoked, then the replacement is activated.
+Audit records store only a SHA-256 hash of the credential id.
 
-Audit records store only a SHA-256 hash of the credential id, never the
-credential id, public key, or any reusable secret.
-
-Synced passkeys may sync across a user's devices via their platform
-account, and user verification proves local unlock (biometric/PIN),
-not possession of one specific physical phone.  This lifecycle proves
-exclusive *credential* ownership, not hardware binding.  See
+Synced passkeys may sync across devices and user verification proves
+local unlock, not possession of one specific phone: this proves
+exclusive credential ownership, not hardware binding.  See
 docs/attendance-device-lifecycle.md.
 """
 
 import base64
 import hashlib
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
 from pymongo import ReturnDocument
@@ -44,6 +35,7 @@ PENDING = "pending"
 REVOKED = "revoked"
 REGISTRY = "attendance_device_credentials"
 AUDIT = "attendance_device_audit"
+PENDING_TTL = timedelta(minutes=15)
 
 
 class AttendanceDeviceConflict(Exception):
@@ -88,7 +80,6 @@ async def _audit(db, event, user_id, cred_hash, previous_hash=None, reason=None)
 
 
 async def _mirror_status(db, user_id, credential_id_b64, status, cred_hash):
-    """Reflect registry status into users.webauthn_credentials."""
     result = await db.users.update_one(
         {"_id": user_id, "webauthn_credentials.credential_id": credential_id_b64},
         {
@@ -101,13 +92,40 @@ async def _mirror_status(db, user_id, credential_id_b64, status, cred_hash):
     return result.matched_count > 0
 
 
-async def adopt_legacy_credentials(db, user_doc):
-    """Register pre-lifecycle embedded credentials as active (first one)
-    or revoked (any extras), without deleting anything."""
+async def clear_stale_pending(db, user_id):
+    """Drop an expired pending claim so a crashed enrollment cannot
+    permanently block the student (partial unique pending index)."""
+    pending = await db[REGISTRY].find_one({"user_id": user_id, "status": PENDING})
+    if pending is None:
+        return
+    expires_at = pending.get("pending_expires_at") or pending.get("updated_at")
+    if expires_at is not None and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at is None or _now() > expires_at:
+        await db[REGISTRY].delete_one({"_id": pending["_id"], "status": PENDING})
+        await _audit(
+            db,
+            "pending_expired",
+            user_id,
+            pending["credential_id_hash"],
+            reason="stale_pending",
+        )
+
+
+async def adopt_legacy_credentials(db, user_doc, exclude_hash=None):
+    """Register pre-lifecycle embedded credentials as active (first) or
+    revoked (extras).  ``exclude_hash`` skips the credential currently
+    being enrolled so a first enrollment is not adopted as legacy.  If a
+    credential is already owned by another account, this student's
+    embedded copy is marked revoked so it cannot authenticate."""
     user_id = user_doc["_id"]
     if await db[REGISTRY].find_one({"user_id": user_id}):
         return
-    embedded = user_doc.get("webauthn_credentials") or []
+    embedded = [
+        cred
+        for cred in (user_doc.get("webauthn_credentials") or [])
+        if credential_id_hash(cred["credential_id"]) != exclude_hash
+    ]
     for index, cred in enumerate(embedded):
         if cred.get("status") == REVOKED:
             continue
@@ -128,7 +146,10 @@ async def adopt_legacy_credentials(db, user_doc):
                 }
             )
         except DuplicateKeyError:
-            # Already owned (possibly by another account): do not steal it.
+            await _mirror_status(db, user_id, cred["credential_id"], REVOKED, cred_hash)
+            await _audit(
+                db, "legacy_conflict", user_id, cred_hash, reason="owned_elsewhere"
+            )
             continue
         await _mirror_status(db, user_id, cred["credential_id"], status, cred_hash)
         await _audit(db, "legacy_adopted", user_id, cred_hash, reason=status)
@@ -138,19 +159,27 @@ async def get_active_credential(db, user_id):
     return await db[REGISTRY].find_one({"user_id": user_id, "status": ACTIVE})
 
 
+async def is_registry_active(db, user_id, credential_id_b64):
+    if not credential_id_b64:
+        return False
+    doc = await db[REGISTRY].find_one(
+        {"credential_id_hash": credential_id_hash(credential_id_b64)}
+    )
+    return bool(doc and doc.get("user_id") == user_id and doc.get("status") == ACTIVE)
+
+
 async def enroll_or_replace(db, user_doc, verification, recovery_verified=False):
-    """Activate a verified registration as the only attendance device."""
     user_id = user_doc["_id"]
-    await adopt_legacy_credentials(db, user_doc)
     credential_id_b64 = _b64(verification.credential_id)
     cred_hash = credential_id_hash(verification.credential_id)
+    await clear_stale_pending(db, user_id)
+    await adopt_legacy_credentials(db, user_doc, exclude_hash=cred_hash)
 
     existing = await db[REGISTRY].find_one({"credential_id_hash": cred_hash})
     if existing is not None and existing.get("user_id") != user_id:
         raise AttendanceDeviceConflict(
             "This credential is already registered to another account."
         )
-
     active = await get_active_credential(db, user_id)
     active_hash = active["credential_id_hash"] if active else None
     if active is not None and active_hash == cred_hash:
@@ -168,6 +197,7 @@ async def enroll_or_replace(db, user_doc, verification, recovery_verified=False)
         "public_key": _b64(verification.credential_public_key),
         "sign_count": verification.sign_count,
         "status": PENDING,
+        "pending_expires_at": _now() + PENDING_TTL,
         "updated_at": _now(),
     }
     try:
@@ -209,14 +239,18 @@ async def enroll_or_replace(db, user_doc, verification, recovery_verified=False)
                 raise AttendanceDeviceConflict(
                     "Active credential changed concurrently; retry enrollment."
                 )
-            await _mirror_status(
-                db, user_id, active["credential_id"], REVOKED, active_hash
-            )
+            await _mirror_status(db, user_id, active["credential_id"], REVOKED, active_hash)
             await _audit(db, "revoked", user_id, active_hash, reason="replaced")
-
         activated = await db[REGISTRY].find_one_and_update(
             {"_id": staged_id, "status": PENDING},
-            {"$set": {"status": ACTIVE, "activated_at": _now(), "updated_at": _now()}},
+            {
+                "$set": {
+                    "status": ACTIVE,
+                    "activated_at": _now(),
+                    "updated_at": _now(),
+                },
+                "$unset": {"pending_expires_at": ""},
+            },
             return_document=ReturnDocument.AFTER,
         )
         if activated is None:
@@ -227,23 +261,23 @@ async def enroll_or_replace(db, user_doc, verification, recovery_verified=False)
         await db[REGISTRY].delete_one({"_id": staged_id, "status": PENDING})
         raise
 
-    # Mirror into the embedded array used by the authentication path.
-    if not await _mirror_status(db, user_id, credential_id_b64, ACTIVE, cred_hash):
-        await db.users.update_one(
-            {"_id": user_id},
-            {
-                "$push": {
-                    "webauthn_credentials": {
-                        "credential_id": credential_id_b64,
-                        "public_key": staged["public_key"],
-                        "sign_count": verification.sign_count,
-                        "status": ACTIVE,
-                        "credential_id_hash": cred_hash,
-                        "created_at": _now(),
+    if await is_registry_active(db, user_id, credential_id_b64):
+        if not await _mirror_status(db, user_id, credential_id_b64, ACTIVE, cred_hash):
+            await db.users.update_one(
+                {"_id": user_id},
+                {
+                    "$push": {
+                        "webauthn_credentials": {
+                            "credential_id": credential_id_b64,
+                            "public_key": staged["public_key"],
+                            "sign_count": verification.sign_count,
+                            "status": ACTIVE,
+                            "credential_id_hash": cred_hash,
+                            "created_at": _now(),
+                        }
                     }
-                }
-            },
-        )
+                },
+            )
     await _audit(
         db,
         "replaced" if active is not None else "enrolled",
@@ -251,7 +285,6 @@ async def enroll_or_replace(db, user_doc, verification, recovery_verified=False)
         cred_hash,
         previous_hash=active_hash,
     )
-    # Non-destructive migration marker; trusted_device_id stays readable.
     await db.users.update_one(
         {"_id": user_id},
         {
@@ -305,7 +338,9 @@ async def get_status(db, user_id, user_doc=None):
         user_id = ObjectId(user_id)
     if user_doc is None:
         user_doc = await db.users.find_one({"_id": user_id}) or {}
-    await adopt_legacy_credentials(db, user_doc) if user_doc.get("_id") else None
+    if user_doc.get("_id"):
+        await clear_stale_pending(db, user_id)
+        await adopt_legacy_credentials(db, user_doc)
     active = await get_active_credential(db, user_id)
     history = []
     cursor = db[AUDIT].find({"user_id": user_id}).sort("created_at", -1)
@@ -324,9 +359,7 @@ async def get_status(db, user_id, user_doc=None):
     return {
         "has_active_device": active is not None,
         "status": ACTIVE if active is not None else "none",
-        "credential_fingerprint": active["credential_id_hash"][:12]
-        if active
-        else None,
+        "credential_fingerprint": active["credential_id_hash"][:12] if active else None,
         "enrolled_at": (active.get("activated_at") or active.get("created_at"))
         if active
         else None,
