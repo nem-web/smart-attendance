@@ -55,9 +55,9 @@ jobs:
             }
 
             // Fallback for closing keywords in the PR description.
-            const text = (pr.body || '').replace(/<!--[\\s\\S]*?-->/g, '');
+            const text = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '');
             const closingPattern =
-              /\\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\\b\\s*:?\\s*#(\\d+)/gi;
+              /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b\s*:?\s*#(\d+)/gi;
 
             for (const match of text.matchAll(closingPattern)) {
               issues.add(Number(match[1]));
@@ -99,5 +99,5 @@ jobs:
                 '## ✅ Merged!',
                 `Thank you @${contributor} for your contribution! 🚀`,
                 `👉 [View open issues](https://github.com/${owner}/${repo}/issues)`
-              ].join('\\n\\n')
+              ].join('\n\n')
             });
