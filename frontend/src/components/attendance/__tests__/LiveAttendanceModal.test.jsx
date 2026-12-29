@@ -1,9 +1,20 @@
+import toast from "react-hot-toast";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import api from "../../../api/axiosClient";
-import socket from "../../../socket";
 import { toLocalDate } from "../../../utils/localDate";
 import LiveAttendanceModal from "../LiveAttendanceModal";
+
+const { mockSocket } = vi.hoisted(() => ({
+  mockSocket: {
+    connected: false,
+    on: vi.fn(),
+    off: vi.fn(),
+    connect: vi.fn(),
+    disconnect: vi.fn(),
+    emit: vi.fn(),
+  },
+}));
 
 vi.mock("../../../api/axiosClient", () => ({
   default: { post: vi.fn().mockResolvedValue({ data: { ok: true } }) },
@@ -14,17 +25,25 @@ vi.mock("../../../api/teacher", () => ({
   ]),
 }));
 vi.mock("../../../socket", () => ({
-  default: { connected: false, on: vi.fn(), off: vi.fn(), connect: vi.fn(), emit: vi.fn() },
+  createSocket: () => mockSocket,
 }));
+const socket = mockSocket;
 vi.mock("../RotatingQR", () => ({ default: () => null }));
 
 describe("LiveAttendanceModal", () => {
+  afterEach(() => {
+    toast.remove();
+  });
+
   beforeEach(() => {
     vi.clearAllMocks();
     window.sessionStorage?.clear();
     socket.connected = false;
     socket.emit.mockReset();
     socket.on.mockReset();
+    socket.off.mockReset();
+    socket.connect.mockReset();
+    socket.disconnect.mockReset();
     api.post.mockReset();
     api.post.mockResolvedValue({ data: { ok: true } });
   });
@@ -48,6 +67,7 @@ describe("LiveAttendanceModal", () => {
     fireEvent.click(screen.getByText(/Stop & save$/));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
+    toast.remove();
     expect(api.post).toHaveBeenCalledWith("/attendance/confirm", {
       subject_id: "subject-1",
       date: toLocalDate(),
@@ -362,7 +382,7 @@ describe("LiveAttendanceModal", () => {
     fireEvent.click(screen.getByText(/Stop & save$/));
     await screen.findByRole("alert");
 
-    fireEvent.click(screen.getByLabelText("Close modal"));
+    fireEvent.click(screen.getByLabelText("Close attendance"));
     fireEvent.click(screen.getByText(/Minimize/));
     expect(onClose).not.toHaveBeenCalled();
   });
@@ -697,32 +717,52 @@ describe("LiveAttendanceModal", () => {
     fireEvent.click(screen.getByText("All students"));
     await screen.findByText("Test Student");
 
-    // 1. Socket disconnects (while modal held epoch-A:1), then backend restarts with epoch-B:1.
-    await act(async () => {
-      socket.connected = false;
-      (listeners.disconnect || []).forEach((fn) => fn());
+    // 1. Click Stop & save (holds epoch-A:1), then socket disconnects mid-save; backend restarts with epoch-B:1.
+    let firstEnd = true;
+    socket.emit.mockImplementation((event, payload, cb) => {
+      if (event === "join_session" && typeof cb === "function") {
+        if (delayReconnectJoinAck) {
+          delayedJoinAck = () =>
+            cb({ ok: true, sessionId: payload.sessionId, generation: currentEpoch });
+          return;
+        }
+        cb({ ok: true, sessionId: payload.sessionId, generation: currentEpoch });
+      }
+      if (event === "end_session" && typeof cb === "function") {
+        if (firstEnd) {
+          firstEnd = false;
+          socket.connected = false;
+          (listeners.disconnect || []).forEach((fn) => fn());
+          return;
+        }
+        cb({ ok: true, status: "closed", message: "Session closed", pending: 0 });
+      }
     });
+
+    fireEvent.click(screen.getByText(/Stop & save$/));
+    await screen.findByRole("alert");
 
     currentEpoch = "epoch-B:1";
     delayReconnectJoinAck = true;
 
-    // 2. Socket reconnects, but join_session ack is still in flight when teacher clicks Stop & save.
+    // 2. Socket reconnects, but join_session ack is still in flight when teacher clicks Retry save.
     await act(async () => {
       socket.connected = true;
       (listeners.connect || []).forEach((fn) => fn());
     });
 
-    // Trigger Stop & save before the reconnect join_session ack resolves; release ack asynchronously.
+    // Trigger Retry save before the reconnect join_session ack resolves; release ack asynchronously.
     delayReconnectJoinAck = false;
-    fireEvent.click(screen.getByText(/Stop & save$/));
+    fireEvent.click(screen.getByText(/Retry save$/));
     await act(async () => {
       if (delayedJoinAck) delayedJoinAck();
     });
 
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     const endCalls = socket.emit.mock.calls.filter(([event]) => event === "end_session");
-    expect(endCalls).toHaveLength(1);
-    expect(endCalls[0][1]).toEqual({ sessionId: "session-reconn", generation: "epoch-B:1" });
+    expect(endCalls).toHaveLength(2);
+    expect(endCalls[0][1]).toEqual({ sessionId: "session-reconn", generation: "epoch-A:1" });
+    expect(endCalls[1][1]).toEqual({ sessionId: "session-reconn", generation: "epoch-B:1" });
     expect(api.post).toHaveBeenCalledTimes(1);
   });
 });

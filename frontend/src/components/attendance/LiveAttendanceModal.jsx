@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
-import socket from "../../socket";
+import api from "../../api/axiosClient";
+import { createSocket } from "../../socket";
+import ErrorBoundary from "../common/ErrorBoundary";
 import RotatingQR from "./RotatingQR";
 import { 
   X, 
@@ -47,41 +49,55 @@ export default function LiveAttendanceModal({
   sessionId,
   subjectId,
   onClose,
+  onSaved = onClose,
+  atRiskRef,
   subjectName = "Attendance Session",
   initialLocation = null,
+  lostSession = false,
   endSessionTimeoutMs = 8000,
 }) {
   const [scannedStudents, setScannedStudents] = useState([]);
-  const [allStudents, setAllStudents] = useState([]);
-  const [teacherLocation, setTeacherLocation] = useState(initialLocation);
-  const [activeTab, setActiveTab] = useState("Present");
+  const [allStudents, setAllStudents] = useState(null);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
-  const flushStorageKey = `live_attendance_flushed_${sessionId}`;
-  const isMounted = React.useRef(true);
-  const isSavingRef = React.useRef(false);
+  const [socket] = useState(createSocket);
+  // Keep the latest received event available even before React commits its render.
+  const scansById = React.useRef(new Map());
+  const confirmation = React.useRef(null);
+  const saving = React.useRef(false);
   const sessionGenerationRef = React.useRef(null);
   const socketFlushedRef = React.useRef(null);
+  const flushStorageKey = `live_attendance_flushed_${sessionId}`;
+  const [teacherLocation, setTeacherLocation] = useState(initialLocation);
+
+  const isMounted = React.useRef(true);
 
   // Timer state for QR refresh
   const [timeLeft, setTimeLeft] = useState(60);
   const [qrToken, setQrToken] = useState("");
 
-  // Fetch all enrolled students
+  // Rejoining a room does not replay missed scans. Only a new session can
+  // clear this flag. The ref also guards Stop before React renders the warning.
+  const interrupted = React.useRef(lostSession);
+  const [status, setStatus] = useState(lostSession ? "Interrupted" : "Connecting");
+
   useEffect(() => {
-    const loadStudents = async () => {
-      try {
-        const students = await fetchSubjectStudents(subjectId);
-        if (isMounted.current) {
-          setAllStudents(students);
-        }
-      } catch (error) {
-        console.error("Failed to load students:", error);
+    if (!subjectId) return;
+    let cancelled = false;
+    fetchSubjectStudents(subjectId).then((students) => {
+      if (cancelled) return;
+      const roster = new Map();
+      for (const student of students) {
+        const id = student.student_id || student.id;
+        if (id) roster.set(id, student);
       }
-    };
-    if (subjectId) {
-      loadStudents();
-    }
+      setAllStudents([...roster.values()]);
+    }).catch((error) => {
+      if (cancelled) return;
+      console.error("Failed to load students:", error);
+      toast.error("Could not load students. Attendance cannot be saved.");
+    });
+    return () => { cancelled = true; };
   }, [subjectId]);
 
   // If no initialLocation provided, try to get it again on mount (fallback)
@@ -133,30 +149,36 @@ export default function LiveAttendanceModal({
     return () => clearInterval(timer);
   }, [sessionId, subjectId]);
 
-
-
-  // Socket connection
+  // Scan events can omit the session ID. Own a separate connection so a
+  // previous room cannot deliver scans to this session or the shared ML socket.
   useEffect(() => {
+    if (!subjectId) return;
     const onConnect = () => {
       sessionGenerationRef.current = null;
-      const payload = { sessionId, subjectId };
-      if (teacherLocation) {
-          payload.latitude = teacherLocation.latitude;
-          payload.longitude = teacherLocation.longitude;
+      if (!interrupted.current && !confirmation.current) setStatus("Live");
+      if (!confirmation.current || !socketFlushedRef.current) {
+        socket.emit(
+          "join_session",
+          { sessionId, subjectId, ...teacherLocation },
+          (ack) => {
+            if (
+              ack?.sessionId === sessionId &&
+              ack?.generation !== undefined &&
+              ack?.generation !== null
+            ) {
+              sessionGenerationRef.current = ack.generation;
+            }
+          }
+        );
       }
-      socket.emit("join_session", payload, (ack) => {
-        if (
-          ack?.sessionId === sessionId &&
-          ack?.generation !== undefined &&
-          ack?.generation !== null
-        ) {
-          sessionGenerationRef.current = ack.generation;
-        }
-      });
     };
-
-    const onSocketDisconnect = () => {
+    const onDisconnect = () => {
       sessionGenerationRef.current = null;
+      if (!confirmation.current) {
+        if (atRiskRef) atRiskRef.current = true;
+        interrupted.current = true;
+        setStatus("Interrupted");
+      }
     };
 
     const onSessionJoined = (data) => {
@@ -170,35 +192,33 @@ export default function LiveAttendanceModal({
     };
 
     const onStudentScanned = (data) => {
-      if (!data) return;
-      const studentId = data.student?.id ?? data.studentId;
-      const studentRoll = data.student?.roll ?? "";
-      const normalized = {
+      if (confirmation.current) return;
+      if (data?.sessionId && data.sessionId !== sessionId) return;
+      if (data?.subjectId && data.subjectId !== subjectId) return;
+      // The HTTP scan route sends student.id, the socket service sends studentId.
+      const id = data?.student?.id || data?.studentId;
+      if (typeof id !== "string" || !id.trim() || data.status === "Duplicate") return;
+      const scan = {
         ...data,
         student: {
-          id: studentId,
           name: data.student?.name || "Unknown",
-          roll: studentRoll,
+          roll: data.student?.roll ?? "",
+          ...data.student,
+          id,
         },
         is_proxy_suspected:
           data.is_proxy_suspected !== undefined
             ? data.is_proxy_suspected
             : Boolean(data.isProxy),
       };
-      setScannedStudents((prev) => {
-        const duplicate = prev.some((s) => {
-          if (studentId && s.student?.id) {
-            return s.student.id === studentId;
-          }
-          return Boolean(studentRoll) && s.student?.roll === studentRoll;
-        });
-        if (duplicate) return prev;
-        return [normalized, ...prev];
-      });
+      if (scansById.current.has(id)) return;
+      if (atRiskRef) atRiskRef.current = true;
+      scansById.current.set(id, scan);
+      setScannedStudents((prev) => [scan, ...prev]);
     };
 
     const onSessionSaveError = (err) => {
-      if (!isMounted.current || isSavingRef.current) return;
+      if (!isMounted.current || saving.current) return;
       const msg =
         err?.details ||
         err?.message ||
@@ -208,42 +228,58 @@ export default function LiveAttendanceModal({
     };
 
     const onScanError = (err) => {
-      if (!isMounted.current || isSavingRef.current) return;
+      if (!isMounted.current || saving.current) return;
       if (err?.message) {
         toast.error(err.message);
       }
     };
 
-    socket.on("connect", onConnect);
-    socket.on("disconnect", onSocketDisconnect);
-    socket.on("session_joined", onSessionJoined);
     socket.on("student_scanned", onStudentScanned);
+    socket.on("session_joined", onSessionJoined);
     socket.on("session_save_error", onSessionSaveError);
     socket.on("scan_error", onScanError);
-
-    if (socket.connected) {
-      onConnect();
-    } else {
-      socket.connect();
-    }
-
-    // Safety warning on refresh/close
-    const handleBeforeUnload = (e) => {
-        e.preventDefault();
-        e.returnValue = '';
-    };
-    window.addEventListener('beforeunload', handleBeforeUnload);
+    socket.on("connect", onConnect);
+    socket.on("disconnect", onDisconnect);
+    if (socket.connected) onConnect();
+    else socket.connect();
 
     return () => {
-      socket.off("connect", onConnect);
-      socket.off("disconnect", onSocketDisconnect);
-      socket.off("session_joined", onSessionJoined);
       socket.off("student_scanned", onStudentScanned);
+      socket.off("session_joined", onSessionJoined);
       socket.off("session_save_error", onSessionSaveError);
       socket.off("scan_error", onScanError);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
+      socket.off("connect", onConnect);
+      socket.off("disconnect", onDisconnect);
     };
-  }, [sessionId, subjectId, teacherLocation]);
+  }, [socket, sessionId, subjectId, teacherLocation, atRiskRef]);
+
+  useEffect(() => () => { socket.disconnect(); }, [socket]);
+
+  const ensureSocketConnected = () =>
+    new Promise((resolve) => {
+      if (socket.connected) {
+        resolve(true);
+        return;
+      }
+
+      let settled = false;
+      const finish = (connected) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        socket.off("connect", onConnected);
+        resolve(connected);
+      };
+
+      const onConnected = () => finish(true);
+
+      const timer = setTimeout(() => {
+        finish(Boolean(socket.connected));
+      }, Math.min(1500, endSessionTimeoutMs));
+
+      socket.on("connect", onConnected);
+      socket.connect();
+    });
 
   const recoverSessionGeneration = () =>
     new Promise((resolve) => {
@@ -284,12 +320,7 @@ export default function LiveAttendanceModal({
       }, Math.min(1500, endSessionTimeoutMs));
 
       socket.on("session_joined", onJoined);
-      const payload = { sessionId, subjectId };
-      if (teacherLocation) {
-        payload.latitude = teacherLocation.latitude;
-        payload.longitude = teacherLocation.longitude;
-      }
-      socket.emit("join_session", payload, (ack) => {
+      socket.emit("join_session", { sessionId, subjectId, ...teacherLocation }, (ack) => {
         if (
           ack?.sessionId === sessionId &&
           ack?.generation !== undefined &&
@@ -299,32 +330,6 @@ export default function LiveAttendanceModal({
           finish(ack.generation);
         }
       });
-    });
-
-  const ensureSocketConnected = () =>
-    new Promise((resolve) => {
-      if (socket.connected) {
-        resolve(true);
-        return;
-      }
-
-      let settled = false;
-      const finish = (connected) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        socket.off("connect", onConnected);
-        resolve(connected);
-      };
-
-      const onConnected = () => finish(true);
-
-      const timer = setTimeout(() => {
-        finish(Boolean(socket.connected));
-      }, Math.min(1500, endSessionTimeoutMs));
-
-      socket.on("connect", onConnected);
-      socket.connect();
     });
 
   const isGenerationAlreadyFlushed = (generation) => {
@@ -403,14 +408,61 @@ export default function LiveAttendanceModal({
   };
 
   const handleStopAndSave = async () => {
-    if (isSavingRef.current) return;
-    isSavingRef.current = true;
+    if (!subjectId || saving.current || !allStudents?.length) return;
+    if (interrupted.current && !confirmation.current) return;
+    if (atRiskRef) atRiskRef.current = true;
+    saving.current = true;
     setIsSaving(true);
     setSaveError(null);
-
     const toastId = toast.loading("Saving attendance data...");
 
     try {
+      // Freeze one confirmation at Stop. A failed request can retry the same
+      // snapshot without re-ending the session or accepting late room events.
+      if (!confirmation.current) {
+        const presentStudents = [];
+        const absentStudents = [];
+
+        allStudents.forEach((student) => {
+            const studentId = student.student_id || student.id;
+            const scan = scansById.current.get(studentId);
+            let isProxy = false;
+
+            if (scan) {
+                if (scan.is_proxy_suspected !== undefined) {
+                    isProxy = scan.is_proxy_suspected;
+                } else if (teacherLocation && scan.location) {
+                    const lat = scan.location.lat || scan.location.latitude;
+                    const lon = scan.location.lon || scan.location.lng || scan.location.longitude;
+                    if (lat && lon) {
+                        const distance = calculateDistance(
+                            teacherLocation.latitude,
+                            teacherLocation.longitude,
+                            lat,
+                            lon
+                        );
+                        if (distance > 50) isProxy = true;
+                    }
+                }
+            }
+
+            if (scan && !isProxy) {
+                presentStudents.push(studentId);
+            } else {
+                absentStudents.push(studentId);
+            }
+        });
+
+        confirmation.current = {
+          subject_id: subjectId,
+          date: toLocalDate(),
+          present_students: presentStudents,
+          absent_students: absentStudents,
+          preserve_existing_present: true,
+        };
+        setStatus("Stopped");
+      }
+
       const currentGen = sessionGenerationRef.current;
       const alreadyFlushedInMemory =
         currentGen !== null &&
@@ -442,55 +494,7 @@ export default function LiveAttendanceModal({
         }
       }
 
-      // Calculate present and absent students
-      const presentStudents = [];
-      const absentStudents = [];
-
-      allStudents.forEach((student) => {
-        const studentId = student.student_id || student.id;
-        const scan = scannedStudents.find(
-          (s) =>
-            (studentId && s.student?.id === studentId) ||
-            (Boolean(student.roll) && s.student?.roll === student.roll)
-        );
-        let isProxy = false;
-
-        if (scan) {
-          if (scan.is_proxy_suspected !== undefined) {
-            isProxy = scan.is_proxy_suspected;
-          } else if (teacherLocation && scan.location) {
-            const lat = scan.location.lat || scan.location.latitude;
-            const lon =
-              scan.location.lon || scan.location.lng || scan.location.longitude;
-            if (lat && lon) {
-              const distance = calculateDistance(
-                teacherLocation.latitude,
-                teacherLocation.longitude,
-                lat,
-                lon
-              );
-              if (distance > 50) isProxy = true;
-            }
-          }
-        }
-
-        if (scan && !isProxy) {
-          presentStudents.push(studentId);
-        } else {
-          absentStudents.push(studentId);
-        }
-      });
-
-      // Call API to confirm attendance
-      const api = (await import("../../api/axiosClient")).default;
-      await api.post("/attendance/confirm", {
-        subject_id: subjectId,
-        date: toLocalDate(),
-        present_students: presentStudents,
-        absent_students: absentStudents,
-        preserve_existing_present: true,
-      });
-
+      await api.post("/attendance/confirm", confirmation.current);
       try {
         window.sessionStorage?.removeItem(flushStorageKey);
       } catch {
@@ -498,10 +502,8 @@ export default function LiveAttendanceModal({
       }
       socketFlushedRef.current = null;
 
-      if (isMounted.current) {
-        toast.success("Session saved successfully!", { id: toastId });
-        onClose();
-      }
+      toast.success("Session saved successfully!", { id: toastId });
+      if (isMounted.current) onSaved();
     } catch (error) {
       console.error("Failed to save session:", error);
       if (isMounted.current) {
@@ -509,33 +511,48 @@ export default function LiveAttendanceModal({
       }
       toast.error("Failed to save session. Please try again.", { id: toastId });
     } finally {
-      isSavingRef.current = false;
-      if (isMounted.current) {
-        setIsSaving(false);
-      }
+      saving.current = false;
+      if (isMounted.current) setIsSaving(false);
     }
   };
-  
-  const handleMinimize = () => {
-    if (isSavingRef.current) return;
-    if (saveError) {
-      toast.error("Pending scans remain. Please retry save before closing.");
-      return;
-    }
-    // TODO: Implement true minimize (keep socket alive in background)
-    // For now, we will just toast and close, but in full app this should dock.
-    toast("Minimizing session...", { icon: 'ℹ️' });
-    onClose(); 
-  }
 
   const handleCloseAttempt = () => {
-    if (isSavingRef.current) return;
-    if (saveError) {
+    if (saving.current) return;
+    if (saveError && !atRiskRef) {
       toast.error("Pending scans remain. Please retry save before closing.");
       return;
     }
     onClose();
   };
+
+  const enrolled = new Set(allStudents?.map(student => student.student_id || student.id));
+  // A failed render must not tear down the roster, scan listener or pending save.
+  return (
+    <ErrorBoundary onClose={handleCloseAttempt}>
+      <LiveAttendanceView
+        sessionId={sessionId}
+        subjectName={subjectName}
+        onClose={handleCloseAttempt}
+        teacherLocation={teacherLocation}
+        allStudents={allStudents ?? []}
+        status={status}
+        scannedStudents={scannedStudents.filter(scan => enrolled.has(scan.student.id))}
+        timeLeft={timeLeft}
+        qrToken={qrToken}
+        handleStopAndSave={handleStopAndSave}
+        isSaving={isSaving}
+        saveError={saveError}
+      />
+    </ErrorBoundary>
+  );
+}
+
+function LiveAttendanceView({
+  sessionId, subjectName, onClose, teacherLocation, allStudents, scannedStudents,
+  timeLeft, qrToken, handleStopAndSave, isSaving, status, saveError,
+}) {
+  const incomplete = status === "Interrupted";
+  const [activeTab, setActiveTab] = useState("Present");
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 backdrop-blur-sm p-0 md:p-4 animate-in fade-in duration-200 font-sans">
@@ -544,7 +561,7 @@ export default function LiveAttendanceModal({
         {/* Header */}
         <div className="px-4 md:px-6 py-4 md:py-5 flex justify-between items-start bg-[var(--bg-card)]">
           <div className="space-y-1">
-            <h2 className="text-xl font-bold text-[var(--text-main)] tracking-tight">
+            <h2 id="attendance-live-title" className="text-xl font-bold text-[var(--text-main)] tracking-tight">
               Live Attendance Session
             </h2>
             <p className="text-sm font-medium text-[var(--text-body)]">{subjectName} • {new Date().toLocaleDateString()}</p>
@@ -557,9 +574,10 @@ export default function LiveAttendanceModal({
             </div>
           </div>
           <button 
-            onClick={handleCloseAttempt}
+            onClick={onClose}
+            autoFocus
             disabled={isSaving}
-            aria-label="Close modal"
+            aria-label="Close attendance"
             className="p-1.5 hover:bg-[var(--bg-secondary)] rounded-full text-[var(--text-body)]/60 hover:text-[var(--text-body)] disabled:opacity-50 transition-colors"
           >
             <X size={20} />
@@ -576,7 +594,7 @@ export default function LiveAttendanceModal({
                 <h3 className="font-semibold text-[var(--text-body)] text-sm">Teacher command center</h3>
                 <div className="px-2.5 py-1 bg-[var(--success)]/10 text-[var(--success)] text-[10px] font-bold rounded-full flex items-center gap-1.5 shadow-sm border border-[var(--success)]/20">
                     <span className="w-1.5 h-1.5 rounded-full bg-[var(--success)] animate-pulse"></span>
-                    Live • {scannedStudents.length} checked in
+                    {status} • {scannedStudents.length} checked in
                 </div>
             </div>
 
@@ -605,18 +623,20 @@ export default function LiveAttendanceModal({
                     
                     {/* White Card Container */}
                     <div className="relative p-6 bg-[var(--bg-card)] rounded-2xl shadow-xl shadow-[var(--primary)]/20 border border-[var(--bg-card)] z-10">
-                        <RotatingQR 
-                           token={qrToken} 
-                           onClose={() => {}} 
-                           compact={true} 
-                        />
+                        {status === "Live" ? (
+                          <RotatingQR token={qrToken} onClose={() => {}} compact />
+                        ) : (
+                          <p className="text-[var(--text-main)]">{incomplete ? "Check-ins paused" : status}</p>
+                        )}
                     </div>
                 </div>
                 {/* Timer Text */}
-                <p className="text-[var(--warning)] font-bold text-xs mt-6 relative z-10">Code refreshes in: {timeLeft.toString().padStart(2, '0')}s</p>
+                {status === "Live" && (
+                  <p className="text-[var(--warning)] font-bold text-xs mt-6 relative z-10">Code refreshes in: {timeLeft.toString().padStart(2, '0')}s</p>
+                )}
             </div>
 
-            <div className="mt-auto flex items-end justify-between text-xs text-[var(--text-body)] relative z-10 w-full mb-1">
+            {status === "Live" && <div className="mt-auto flex items-end justify-between text-xs text-[var(--text-body)] relative z-10 w-full mb-1">
                 <div className="flex items-start gap-1.5 max-w-[160px]">
                     <div className="mt-0.5 text-[var(--primary)]">
                         <Info size={14} />
@@ -624,7 +644,7 @@ export default function LiveAttendanceModal({
                     <p className="leading-tight text-[var(--text-body)] font-medium">Ask students to scan from the Student app</p>
                 </div>
                 <span className="opacity-40 font-bold text-[10px]">Auto-rotate every 60s</span>
-            </div>
+            </div>}
             
             {/* Decorative background blur */}
             <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-64 h-64 bg-[var(--primary)]/20 rounded-full blur-3xl pointer-events-none"></div>
@@ -670,7 +690,7 @@ export default function LiveAttendanceModal({
                      ) : (
                         allStudents.map((student) => {
                             const studentId = student.student_id || student.id;
-                            const scan = scannedStudents.find(s => s.student.roll === student.roll || s.student.id === studentId);
+                            const scan = scannedStudents.find(s => s.student.id === studentId);
                             const isPresent = !!scan;
                             let isProxy = false;
 
@@ -732,7 +752,7 @@ export default function LiveAttendanceModal({
                                             )
                                         ) : (
                                             <span className="px-3 py-1 bg-[var(--text-body)]/10 text-[var(--text-body)] rounded-lg text-xs font-bold opacity-60">
-                                                Absent
+                                                {incomplete ? "Unverified" : "Absent"}
                                             </span>
                                         )}
                                     </div>
@@ -750,8 +770,11 @@ export default function LiveAttendanceModal({
                         </div>
                     ) : (
                         scannedStudents.map((scan) => {
+                            const student = allStudents.find(
+                              (entry) => (entry.student_id || entry.id) === scan.student.id
+                            ) ?? scan.student;
                             let isProxy = false;
-                            
+
                             // Check for location data (supports {lat, lon} or {lat, lng} or {latitude, longitude})
                             const lat = scan.location?.lat || scan.location?.latitude;
                             const lon = scan.location?.lon || scan.location?.lng || scan.location?.longitude;
@@ -770,7 +793,7 @@ export default function LiveAttendanceModal({
     
                             return (
                                 <div 
-                                    key={scan.student.roll || scan.student.id || scan.timestamp} 
+                                    key={scan.student.id}
                                     className={`flex items-center justify-between p-3 rounded-lg transition-all duration-300 animate-in slide-in-from-top-2 border ${
                                         isProxy ? 'bg-[var(--danger)]/10 border-[var(--danger)]/10' : 'bg-[var(--success)]/10 border-[var(--success)]/10'
                                     }`}
@@ -780,16 +803,16 @@ export default function LiveAttendanceModal({
                                             <div className="w-9 h-9 rounded-full bg-[var(--bg-secondary)] overflow-hidden border border-[var(--bg-card)] shadow-sm">
                                                 {/* Avatar: Ideally fetch from DB/URL */}
                                                  <img 
-                                                    src={`https://api.dicebear.com/7.x/notionists/svg?seed=${scan.student.name}`} 
+                                                    src={`https://api.dicebear.com/7.x/notionists/svg?seed=${student.name}`}
                                                     alt="avatar"
                                                     className="w-full h-full object-cover"
                                                  />
                                             </div>
                                         </div>
                                         <div className="flex flex-col">
-                                            <h4 className="font-bold text-[var(--text-main)] text-sm leading-tight">{scan.student.name}</h4>
+                                            <h4 className="font-bold text-[var(--text-main)] text-sm leading-tight">{student.name}</h4>
                                             <p className="text-[10px] text-[var(--text-body)] font-medium flex items-center gap-1">
-                                                Roll {scan.student.roll} • <span className="text-[var(--text-body)]/40">•</span> <span className="text-[var(--text-body)]/60">{formatTimeAgo(scan.timestamp)}</span>
+                                                Roll {student.roll} • <span className="text-[var(--text-body)]/40">•</span> <span className="text-[var(--text-body)]/60">{formatTimeAgo(scan.timestamp)}</span>
                                             </p>
                                         </div>
                                     </div>
@@ -824,22 +847,28 @@ export default function LiveAttendanceModal({
             </div>
         )}
         <div className="px-6 py-4 border-t border-[var(--border-color)] bg-[var(--bg-card)] flex flex-col sm:flex-row justify-between items-center gap-4 z-20">
-            <div className="text-center sm:text-left">
-                 <p className="font-bold text-[var(--text-main)] text-sm">Stop & save to lock this session.</p>
-                 <p className="text-xs text-[var(--text-body)] font-medium">Students who haven&apos;t scanned will remain marked absent until updated manually.</p>
-            </div>
+            {incomplete && !saveError ? (
+              <p role="alert" className="text-sm font-semibold text-[var(--danger)]">
+                Some check-ins may be missing. Saving is disabled. Review attendance manually before closing.
+              </p>
+            ) : (
+              <div className="text-center sm:text-left">
+                <p className="font-bold text-[var(--text-main)] text-sm">Stop & save to lock this session.</p>
+                <p className="text-xs text-[var(--text-body)] font-medium">Students who haven&apos;t scanned will remain marked absent until updated manually.</p>
+              </div>
+            )}
             <div className="flex gap-3 w-full sm:w-auto">
-                <button 
-                    onClick={handleMinimize}
+                {!incomplete && <button
+                    onClick={onClose}
                     disabled={isSaving}
                     className="flex-1 sm:flex-none justify-center px-4 py-2 rounded-lg bg-[var(--bg-secondary)] text-[var(--text-body)] font-bold hover:opacity-80 disabled:opacity-50 transition flex items-center gap-2 text-sm"
                 >
                     <Minimize2 size={16} /> Minimize
-                </button>
+                </button>}
                 <button 
+                    disabled={isSaving || !allStudents.length || (incomplete && !saveError)}
                     onClick={handleStopAndSave}
-                    disabled={isSaving}
-                    className="flex-1 sm:flex-none justify-center px-5 py-2 rounded-lg bg-[var(--danger)] text-white font-bold hover:opacity-90 disabled:opacity-50 transition shadow-lg shadow-[var(--danger)]/20 flex items-center gap-2 text-sm"
+                    className="flex-1 sm:flex-none justify-center px-5 py-2 rounded-lg bg-[var(--danger)] text-white font-bold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed transition shadow-lg shadow-[var(--danger)]/20 flex items-center gap-2 text-sm"
                 >
                     <StopCircle size={16} /> {isSaving ? "Saving..." : saveError ? "Retry save" : "Stop & save"}
                 </button>
@@ -856,5 +885,23 @@ LiveAttendanceModal.propTypes = {
   onClose: PropTypes.func.isRequired,
   subjectName: PropTypes.string,
   initialLocation: PropTypes.object,
+  lostSession: PropTypes.bool,
+  atRiskRef: PropTypes.shape({ current: PropTypes.bool }),
+  onSaved: PropTypes.func,
   endSessionTimeoutMs: PropTypes.number,
+};
+
+LiveAttendanceView.propTypes = {
+  sessionId: PropTypes.string.isRequired,
+  subjectName: PropTypes.string.isRequired,
+  onClose: PropTypes.func.isRequired,
+  teacherLocation: PropTypes.object,
+  allStudents: PropTypes.array.isRequired,
+  status: PropTypes.oneOf(["Live", "Stopped", "Connecting", "Interrupted"]).isRequired,
+  scannedStudents: PropTypes.array.isRequired,
+  timeLeft: PropTypes.number.isRequired,
+  qrToken: PropTypes.string.isRequired,
+  handleStopAndSave: PropTypes.func.isRequired,
+  isSaving: PropTypes.bool.isRequired,
+  saveError: PropTypes.string,
 };

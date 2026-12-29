@@ -1,6 +1,7 @@
 import React, { lazy, Suspense } from "react";
 import { Routes, Route, useLocation, Navigate } from "react-router-dom";
 import { Toaster } from "react-hot-toast";
+import ErrorBoundary from "./components/common/ErrorBoundary";
 import { useTheme } from "./theme/ThemeContext";
 import Header from "./components/Header";
 import ProtectedRoute from "./components/ProtectedRoute";
@@ -88,51 +89,61 @@ export default function App() {
 
       <main id="main-content">
         <Suspense fallback={<LoadingFallback />}>
-          <Routes>
-            <Route path="/" element={<RedirectToHome />} />
+          <ErrorBoundary resetKey={location.pathname}>
+            <Routes>
+              <Route path="/" element={<RedirectToHome />} />
 
-            {/* Public Routes */}
-            <Route path="/contributors" element={<Contributors />} />
-            <Route path="/login" element={<Login />} />
-            <Route path="/register" element={<Register />} />
-            <Route path="/forgot-password" element={<ForgotPassword />} />
-            <Route path="/oauth-callback" element={<OAuthCallback />} />
+              {/* Public Routes */}
+              <Route path="/contributors" element={<Contributors />} />
+              <Route path="/login" element={<Login />} />
+              <Route path="/register" element={<Register />} />
+              <Route path="/forgot-password" element={<ForgotPassword />} />
+              <Route path="/oauth-callback" element={<OAuthCallback />} />
 
-            {/* Teacher Routes */}
-            <Route element={<ProtectedRoute allowedRoles={["teacher"]} />}>
-              <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="/attendance" element={<MarkAttendance />} />
-              <Route path="/students" element={<StudentList />} />
-              <Route path="/analytics" element={<Analytics />} />
-              <Route path="/reports" element={<Reports />} />
-              <Route path="/manage-schedule" element={<ManageSchedule />} />
-              <Route path="/messaging" element={<Messaging />} />
-              <Route path="/settings" element={<Settings />} />
-              <Route path="/add-students" element={<AddStudents />} />
-            </Route>
-
-            {/* Parent Routes */}
-            <Route element={<ProtectedRoute allowedRoles={["parent"]} />}>
-              <Route path="/parent" element={<ParentDashboardLayout />}>
-                <Route index element={<Navigate to="dashboard" replace />} />
-                <Route path="dashboard" element={<ParentOverview />} />
-                <Route path="academics" element={<div>Academics View (Coming Soon)</div>} />
-                <Route path="reports" element={<div>Reports View (Coming Soon)</div>} />
-                <Route path="messages" element={<div>Messages View (Coming Soon)</div>} />
+              {/* Teacher Routes */}
+              <Route element={<ProtectedRoute allowedRoles={["teacher"]} />}>
+                <Route path="/dashboard" element={<Dashboard />} />
+                <Route path="/attendance" element={<MarkAttendance />} />
+                <Route path="/students" element={<StudentList />} />
+                <Route path="/analytics" element={<Analytics />} />
+                <Route path="/reports" element={<Reports />} />
+                <Route path="/manage-schedule" element={<ManageSchedule />} />
+                <Route path="/messaging" element={<Messaging />} />
+                <Route path="/settings" element={<Settings />} />
+                <Route path="/add-students" element={<AddStudents />} />
               </Route>
-            </Route>
 
-            {/* Student Routes */}
-            <Route element={<ProtectedRoute allowedRoles={["student"]} />}>
-              <Route path="/student-dashboard" element={<StudentDashboard />} />
-              <Route path="/student-subjects" element={<StudentSubjects />} />
-              <Route path="/student-forecast" element={<StudentForecast />} />
-              <Route path="/student-profile" element={<StudentProfile />} />
-              <Route path="/student-mark-qr" element={<MarkWithQR />} />
-            </Route>
+              {/* Parent Routes */}
+              <Route element={<ProtectedRoute allowedRoles={["parent"]} />}>
+                <Route path="/parent" element={<ParentDashboardLayout />}>
+                  <Route element={
+                    <ErrorBoundary resetKey={location.pathname}>
+                      <Suspense fallback={<LoadingFallback />}>
+                        <ProtectedRoute allowedRoles={["parent"]} />
+                      </Suspense>
+                    </ErrorBoundary>
+                  }>
+                    <Route index element={<Navigate to="dashboard" replace />} />
+                    <Route path="dashboard" element={<ParentOverview />} />
+                    <Route path="academics" element={<div>Academics View (Coming Soon)</div>} />
+                    <Route path="reports" element={<div>Reports View (Coming Soon)</div>} />
+                    <Route path="messages" element={<div>Messages View (Coming Soon)</div>} />
+                  </Route>
+                </Route>
+              </Route>
 
-            <Route path="*" element={<div>404 Not Found</div>} />
-          </Routes>
+              {/* Student Routes */}
+              <Route element={<ProtectedRoute allowedRoles={["student"]} />}>
+                <Route path="/student-dashboard" element={<StudentDashboard />} />
+                <Route path="/student-subjects" element={<StudentSubjects />} />
+                <Route path="/student-forecast" element={<StudentForecast />} />
+                <Route path="/student-profile" element={<StudentProfile />} />
+                <Route path="/student-mark-qr" element={<MarkWithQR />} />
+              </Route>
+
+              <Route path="*" element={<div>404 Not Found</div>} />
+            </Routes>
+          </ErrorBoundary>
         </Suspense>
       </main>
     </div>

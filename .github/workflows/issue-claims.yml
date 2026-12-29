@@ -1,4 +1,3 @@
-
 name: Issue claims
 
 on:
@@ -71,11 +70,24 @@ jobs:
               });
             };
 
+            const isOnHold = issue =>
+              (issue.labels || []).some(label =>
+                (typeof label === 'string' ? label : label.name)
+                  ?.toLowerCase() === 'on-hold'
+              );
+
             const { data: issue } = await github.rest.issues.get({
               owner,
               repo,
               issue_number
             });
+
+            if (isOnHold(issue)) {
+              await reply(
+                'this issue is currently on hold and cannot be claimed until its dependencies are complete.'
+              );
+              return;
+            }
 
             if (issue.state !== 'open') {
               await reply('this issue is closed and cannot be claimed.');
@@ -181,12 +193,24 @@ jobs:
               return;
             }
 
-            // Recheck before assigning.
+            // Recheck immediately before assigning to reduce race conditions.
             const { data: latest } = await github.rest.issues.get({
               owner,
               repo,
               issue_number
             });
+
+            if (isOnHold(latest)) {
+              await reply(
+                'this issue was put on hold and cannot be claimed until its dependencies are complete.'
+              );
+              return;
+            }
+
+            if (latest.state !== 'open') {
+              await reply('this issue is closed and cannot be claimed.');
+              return;
+            }
 
             if (latest.assignees.length > 0) {
               await reply('this issue has already been assigned.');

@@ -15,6 +15,7 @@ import {
   ArrowLeft,
   TrendingUp
 } from "lucide-react";
+import { getApiBaseUrl } from "../api/apiBase";
 
 export default function Register() {
   const { t } = useTranslation();
@@ -43,7 +44,7 @@ export default function Register() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const apiUrl = import.meta.env.VITE_API_URL;
+  const apiUrl = getApiBaseUrl();
 
   const handleChange = (e) => {
     const { name, value } = e.target;

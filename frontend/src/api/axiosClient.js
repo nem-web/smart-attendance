@@ -1,9 +1,10 @@
 import axios from "axios";
 import { getOrCreateDeviceUUID } from "../utils/deviceBinding"; // Update path if needed
 import { updateOfflineSession } from "../utils/offlineStorage";
+import { getApiBaseUrl } from "./apiBase";
 
 const api = axios.create({
-  baseURL:  `${(import.meta.env.VITE_API_URL ?? "").replace(/\/+$/, "")}/api`,
+  baseURL: getApiBaseUrl(),
   withCredentials: true,
 });
 

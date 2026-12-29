@@ -400,7 +400,10 @@
     "no_match_filter": "No students match \"{{query}}\" with filter \"{{filter}}\"",
     "no_match_selected_filter": "No students match the selected filter \"{{filter}}\"",
     "pagination": {
+      "label": "Student list pages",
       "showing": "Showing {{current}} of {{total}} students",
+      "showing_range": "Showing {{from}}–{{to}} of {{total}} students",
+      "page_info": "Page {{current}} of {{total}}",
       "previous": "Previous",
       "next": "Next"
     },

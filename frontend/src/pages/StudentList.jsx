@@ -11,16 +11,22 @@ import { useTranslation } from "react-i18next";
 import { toast } from "react-hot-toast";
 import { fetchMySubjects, fetchSubjectStudents, fetchStudentsTrends, exportStudentRoster } from "../api/teacher";
 
+export const STUDENTS_PAGE_SIZE = 25;
+
 export default function StudentList() {
   const { t } = useTranslation();
   const [subjects, setSubjects] = useState([]);
   const [subjectsLoading, setSubjectsLoading] = useState(true);
   const [selectedSubject, setSelectedSubject] = useState(null);
-  const [students, setStudents] = useState([]);
-  const [trends, setTrends] = useState({});
+  const [subjectData, setSubjectData] = useState({
+    subjectId: null,
+    students: [],
+    trends: {},
+  });
   const [searchTerm, setSearchTerm] = useState("");
   const [selectedFilter, setSelectedFilter] = useState("All");
   const [sortOrder, setSortOrder] = useState("desc");
+  const [currentPage, setCurrentPage] = useState(1);
   const [isExporting, setIsExporting] = useState(false);
   const navigate = useNavigate();
 
@@ -34,22 +40,43 @@ export default function StudentList() {
   }, []);
 
   useEffect(() => {
-    if(!selectedSubject) return;
-    
+    if (!selectedSubject) return;
+    let cancelled = false;
+
     // Fetch students and trends in parallel
     Promise.all([
       fetchSubjectStudents(selectedSubject),
-      fetchStudentsTrends(selectedSubject)
+      fetchStudentsTrends(selectedSubject),
     ])
       .then(([studentsData, trendsData]) => {
-        setStudents(studentsData);
-        setTrends(trendsData);
+        if (cancelled) return;
+        setSubjectData({
+          subjectId: selectedSubject,
+          students: Array.isArray(studentsData) ? studentsData : [],
+          trends: trendsData && typeof trendsData === "object" ? trendsData : {},
+        });
       })
       .catch((error) => {
+        if (cancelled) return;
         console.error("Failed to fetch student data:", error);
         toast.error("Failed to load student data");
+        setSubjectData({
+          subjectId: selectedSubject,
+          students: [],
+          trends: {},
+        });
       });
-  }, [selectedSubject])
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSubject]);
+
+  const hasMatchingData =
+    Boolean(selectedSubject) && subjectData.subjectId === selectedSubject;
+  const students = hasMatchingData ? subjectData.students : [];
+  const trends = hasMatchingData ? subjectData.trends : {};
+  const studentsLoading = Boolean(selectedSubject) && !hasMatchingData;
 
   const verifiedStudents = students.filter(
     (s) => s.verified === true
@@ -64,10 +91,12 @@ export default function StudentList() {
   };
 
   // Filter students based on search term and attendance filter
+  const normalizedSearch = searchTerm.toLowerCase();
   const filteredStudents = verifiedStudents.filter((student) => {
     // Search filter
-    const matchesSearch = student.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-                         student.roll.toLowerCase().includes(searchTerm.toLowerCase());
+    const matchesSearch =
+      (student.name ?? "").toLowerCase().includes(normalizedSearch) ||
+      (student.roll ?? "").toLowerCase().includes(normalizedSearch);
     
     if (!matchesSearch) return false;
 
@@ -96,8 +125,37 @@ export default function StudentList() {
     return sortOrder === "desc" ? percentageB - percentageA : percentageA - percentageB;
   });
 
+  const totalStudents = sortedStudents.length;
+  const totalPages = Math.max(1, Math.ceil(totalStudents / STUDENTS_PAGE_SIZE));
+  const safePage = Math.min(Math.max(currentPage, 1), totalPages);
+  const startIndex = (safePage - 1) * STUDENTS_PAGE_SIZE;
+  const endIndex = startIndex + STUDENTS_PAGE_SIZE;
+  const paginatedStudents = sortedStudents.slice(startIndex, endIndex);
+  const showingFrom = totalStudents === 0 ? 0 : startIndex + 1;
+  const showingTo = Math.min(endIndex, totalStudents);
+
+  const handlePageChange = (nextPage) => {
+    setCurrentPage(Math.min(Math.max(nextPage, 1), totalPages));
+  };
+
+  const handleSubjectChange = (e) => {
+    setSelectedSubject(e.target.value || null);
+    setCurrentPage(1);
+  };
+
+  const handleSearchChange = (e) => {
+    setSearchTerm(e.target.value);
+    setCurrentPage(1);
+  };
+
+  const handleFilterChange = (filter) => {
+    setSelectedFilter(filter);
+    setCurrentPage(1);
+  };
+
   const handleSortToggle = () => {
     setSortOrder(prev => prev === "desc" ? "asc" : "desc");
+    setCurrentPage(1);
   };
 
   const handleExportRoster = async () => {
@@ -196,7 +254,7 @@ export default function StudentList() {
                 type="text" 
                 placeholder={t('students.search_placeholder')}
                 value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
+                onChange={handleSearchChange}
                 className="w-full h-10 pl-10 pr-4 bg-[color:var(--bg-secondary)] border-none rounded-lg text-sm focus:ring-2 focus:ring-[color:var(--primary)] outline-none"
               />
             </div>
@@ -217,7 +275,7 @@ export default function StudentList() {
               </select> */}
             <div className="w-[220px] min-w-[220px] shrink-0">
               <select value={selectedSubject || ""}
-                onChange={(e) => setSelectedSubject(e.target.value)}
+                onChange={handleSubjectChange}
                 disabled={subjectsLoading}
                 className="w-full h-9 text-sm font-medium text-[color:var(--text-body)] px-3 bg-[color:var(--bg-secondary)] rounded-lg cursor-pointer disabled:cursor-not-allowed disabled:opacity-60 outline-none focus:ring-2 focus:ring-[color:var(--primary)]"
                 title={t("students.select_subject")}
@@ -281,7 +339,7 @@ export default function StudentList() {
                   <button 
                     type="button"
                     key={filter}
-                    onClick={() => setSelectedFilter(filter)}
+                    onClick={() => handleFilterChange(filter)}
                     className={`h-9 px-3 rounded-lg text-sm font-medium transition cursor-pointer ${
                       selectedFilter === filter 
                       ? "bg-[var(--primary)]/10 text-[var(--primary)]"
@@ -310,7 +368,13 @@ export default function StudentList() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border-color)]">
-                  {sortedStudents.length === 0 ? (
+                  {studentsLoading ? (
+                    <tr>
+                      <td colSpan="4" className="px-6 py-12 text-center text-sm text-[var(--text-body)] opacity-80">
+                        {t('common.loading', 'Loading...')}
+                      </td>
+                    </tr>
+                  ) : paginatedStudents.length === 0 ? (
                     <tr>
                       <td colSpan="4" className="px-6 py-12 text-center">
                         <div className="text-[var(--text-body)] opacity-80">
@@ -326,7 +390,7 @@ export default function StudentList() {
                       </td>
                     </tr>
                   ) : (
-                    sortedStudents.map((student) => {
+                    paginatedStudents.map((student) => {
                       const percentage = calculateAttendancePercentage(student);
                       const studentTrend = trends[student.student_id] || { trend: 0 };
                       const trend = studentTrend.trend;
@@ -418,12 +482,43 @@ export default function StudentList() {
             </div>
             
             {/* Pagination Footer */}
-            <div className="px-6 py-4 border-t border-[var(--border-color)] flex items-center justify-between text-xs text-[var(--text-body)] opacity-80">
-              <span>{t('students.pagination.showing', { current: sortedStudents.length, total: verifiedStudents.length })}</span>
-              <div className="flex gap-2">
-                <button className="px-3 py-1 border rounded hover:bg-[var(--bg-secondary)] cursor-pointer">{t('students.pagination.previous')}</button>
-                <button className="px-3 py-1 border rounded hover:bg-[var(--bg-secondary)] cursor-pointer">{t('students.pagination.next')}</button>
-              </div>
+            <div className="px-6 py-4 border-t border-[var(--border-color)] flex flex-wrap items-center justify-between gap-3 text-xs text-[var(--text-body)] opacity-80">
+              <span>
+                {totalStudents === 0
+                  ? t('students.pagination.showing', { current: 0, total: 0 })
+                  : t('students.pagination.showing_range', {
+                      from: showingFrom,
+                      to: showingTo,
+                      total: totalStudents,
+                    })}
+              </span>
+              <nav
+                aria-label={t('students.pagination.label', 'Student list pages')}
+                className="flex items-center gap-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => handlePageChange(safePage - 1)}
+                  disabled={studentsLoading || safePage <= 1}
+                  className="px-3 py-1 border border-[var(--border-color)] rounded hover:bg-[var(--bg-secondary)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                >
+                  {t('students.pagination.previous')}
+                </button>
+                <span className="tabular-nums">
+                  {t('students.pagination.page_info', {
+                    current: safePage,
+                    total: totalPages,
+                  })}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handlePageChange(safePage + 1)}
+                  disabled={studentsLoading || safePage >= totalPages}
+                  className="px-3 py-1 border border-[var(--border-color)] rounded hover:bg-[var(--bg-secondary)] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+                >
+                  {t('students.pagination.next')}
+                </button>
+              </nav>
             </div>
           </div>
         </div>
@@ -460,7 +555,7 @@ export default function StudentList() {
               
               <div className="space-y-4">
                 {topPerformers.map((s, i) => (
-                  <div key={s._id} className="flex items-center justify-between">
+                  <div key={s.student_id ?? s._id} className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <div className="w-6 h-6 rounded-full bg-[var(--primary)]/10 text-[var(--primary)] flex items-center justify-center text-xs font-bold">{i+1}</div>
                       <span className="text-sm font-medium text-[var(--text-body)]">{s.name}</span>
@@ -480,7 +575,7 @@ export default function StudentList() {
               
               <div className="space-y-4">
                 {needsSupport.map((s, i) => (
-                  <div key={s._id} className="flex items-center justify-between">
+                  <div key={s.student_id ?? s._id} className="flex items-center justify-between">
                     <div className="flex items-center gap-3">
                       <div className="w-6 h-6 rounded-full bg-[var(--danger)]/10 text-[var(--danger)] flex items-center justify-center text-xs font-bold">{i+1}</div>
                       <span className="text-sm font-medium text-[var(--text-body)]">{s.name}</span>

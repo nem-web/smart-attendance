@@ -1,50 +1,80 @@
 // src/api/webauthn.js
 import api from "./axiosClient";
-import { startRegistration, startAuthentication } from '@simplewebauthn/browser';
+import { startRegistration, startAuthentication } from "@simplewebauthn/browser";
 
-/**
- * Register a new device/authenticator
- */
-export async function registerDevice() {
+function toError(error) {
+  const detail = error.response?.data?.detail;
+  if (detail) {
+    const err = new Error(typeof detail === "string" ? detail : detail.message);
+    err.code = typeof detail === "object" ? detail.code : undefined;
+    err.status = error.response.status;
+    return err;
+  }
+  return error;
+}
+
+/** Exclusive attendance-device status (no credential material). */
+export async function getDeviceStatus() {
   try {
-    // 1. Get options from server
-    const resp = await api.post("/webauthn/register/options");
-    const options = resp.data;
-
-    // 2. Browser handles WebAuthn ceremony
-    const attResp = await startRegistration(options);
-
-    // 3. Send response to server for verification
-    const verificationResp = await api.post("/webauthn/register/verify", attResp);
-
-    return verificationResp.data; // { status: 'success', credential_id: ... }
+    const resp = await api.get("/webauthn/device/status");
+    return resp.data;
   } catch (error) {
-    if (error.response?.data?.detail) {
-        throw new Error(error.response.data.detail);
-    }
-    throw error;
+    throw toError(error);
+  }
+}
+
+/** Email a recovery code authorizing replacement/revocation. */
+export async function requestDeviceRecoveryOtp() {
+  try {
+    const resp = await api.post("/webauthn/device/recovery-otp");
+    return resp.data;
+  } catch (error) {
+    throw toError(error);
+  }
+}
+
+/** Revoke the active attendance device (requires the recovery code). */
+export async function revokeDevice(recoveryOtp) {
+  try {
+    const resp = await api.post("/webauthn/device/revoke", {
+      recovery_otp: recoveryOtp,
+    });
+    return resp.data;
+  } catch (error) {
+    throw toError(error);
   }
 }
 
 /**
- * Authenticate using registered device
+ * Enroll the one active attendance device, or replace it.
+ * Replacement requires { replacement: true, recoveryOtp } after
+ * requestDeviceRecoveryOtp(); the prior credential is revoked
+ * server-side before the new one becomes active.
+ */
+export async function registerDevice({ replacement = false, recoveryOtp } = {}) {
+  try {
+    const resp = await api.post("/webauthn/register/options", { replacement });
+    const attResp = await startRegistration(resp.data);
+    const verificationResp = await api.post("/webauthn/register/verify", {
+      credential: attResp,
+      recovery_otp: recoveryOtp,
+    });
+    return verificationResp.data; // { status, device } - no credential material
+  } catch (error) {
+    throw toError(error);
+  }
+}
+
+/**
+ * Authenticate using the registered (active) device.
  * @returns {Promise<object>} The authentication credential to send with attendance payload
  */
 export async function authenticateDevice() {
   try {
-    // 1. Get options
     const resp = await api.post("/webauthn/authenticate/options");
-    const options = resp.data;
-
-    // 2. Browser ceremony
-    const authResp = await startAuthentication(options);
-    
-    // 3. Return credential to be sent to final endpoint
+    const authResp = await startAuthentication(resp.data);
     return authResp;
   } catch (error) {
-     if (error.response?.data?.detail) {
-        throw new Error(error.response.data.detail);
-    }
-    throw error;
+    throw toError(error);
   }
 }

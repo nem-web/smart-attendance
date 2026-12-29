@@ -3,7 +3,7 @@ import { io } from "socket.io-client";
 const BASE_URL =
   import.meta.env.VITE_API_URL || "https://smart-attendance-gsm7.onrender.com";
 
-const socket = io(BASE_URL, {
+export const createSocket = () => io(BASE_URL, {
   path: "/socket.io",
   transports: ["websocket"],
   withCredentials: true,
@@ -15,4 +15,4 @@ const socket = io(BASE_URL, {
   },
 });
 
-export default socket;
+export default createSocket();
