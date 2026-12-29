@@ -256,11 +256,9 @@ async def register_verify(
             )
         except (AttendanceDeviceConflict, RecoveryVerificationRequired) as exc:
             if credential_id not in pre_existing_ids:
+                pull = {"webauthn_credentials": {"credential_id": credential_id}}
                 await db.users.update_one(
-                    {"_id": user_doc["_id"]},
-                    {
-                        "$pull": {"webauthn_credentials": {"credential_id": credential_id}}
-                    },
+                    {"_id": user_doc["_id"]}, {"$pull": pull}
                 )
             code = 409 if isinstance(exc, AttendanceDeviceConflict) else 403
             raise HTTPException(status_code=code, detail=str(exc))
