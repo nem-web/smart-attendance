@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, constr
-from typing import Optional
+from typing import Literal, Optional
 
 
 # ----- Forgot Password flow (Issue #196) -----
@@ -78,7 +78,7 @@ class RegisterResponse(BaseModel):
 
 
 class RegisterRequest(BaseModel):
-    role: str
+    role: Literal["student", "teacher", "parent"]
     name: str
     email: EmailStr
     password: constr(min_length=6, max_length=128)
@@ -92,5 +92,8 @@ class RegisterRequest(BaseModel):
     # Teacher
     employee_id: Optional[str] = None
     phone: Optional[str] = None
+
+    # Parent onboarding
+    invitation_token: Optional[str] = None
 
     is_verified: bool = False

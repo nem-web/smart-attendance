@@ -662,3 +662,35 @@ The API reads public data from nem-web/smart-attendance. Optionally set
 `WOCS_GITHUB_TOKEN` on the API server only for a larger GitHub request allowance.
 Each worker caches successful results for ten minutes and backs off on errors.
 If no snapshot exists during an outage, callers receive 503 and Retry-After.
+
+## Parent account onboarding
+
+Parent registration requires a secure invitation issued by an authorized
+server operator.
+
+### Generate an invitation
+
+From the backend-api directory, with the backend environment configured:
+
+    python -m scripts.create_parent_invitation parent@example.com --hours 24
+
+Share the generated token privately with the intended recipient.
+
+### Registration process
+
+1. Select the Parent role on the registration page.
+2. Enter the invited email address and invitation token.
+3. Complete registration and verify the email address.
+4. Log in to access the parent dashboard.
+
+### Security guarantees
+
+- Invitation tokens are randomly generated and stored as SHA-256 hashes.
+- Invitations expire after their configured lifetime.
+- Invitations are restricted to the intended email address.
+- Each invitation can only be consumed once.
+- Account creation and invitation consumption use a MongoDB transaction.
+- Parent accounts do not automatically receive access to student records.
+- MongoDB replica set support is required for parent registration.
+
+Student linking and approval are outside the scope of this onboarding flow.
