@@ -188,7 +188,7 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         SessionMiddleware,
-        secret_key=os.getenv("SESSION_SECRET_KEY", "dev-secret"),
+        secret_key=os.getenv("SESSION_SECRET_KEY") or settings.JWT_SECRET,
         session_cookie="session",
         max_age=14 * 24 * 3600,
         same_site="lax",
