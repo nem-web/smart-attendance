@@ -1,3 +1,4 @@
+import asyncio
 import json
 from unittest.mock import MagicMock, patch
 
@@ -92,6 +93,50 @@ async def test_only_the_owner_can_remove_a_subscription(
     )
     assert response.json() == {"removed": 1}
     assert await db.push_subscriptions.count_documents({}) == 0
+
+
+@pytest.mark.asyncio
+async def test_oldest_subscription_is_dropped_over_the_cap(client, db, student):
+    _, header = student
+    cap = push_service.MAX_SUBSCRIPTIONS_PER_USER
+    endpoints = [f"{ENDPOINT}-{number}" for number in range(cap + 1)]
+    for endpoint in endpoints:
+        response = await client.post(
+            URL, headers=header, json={**SUBSCRIPTION, "endpoint": endpoint}
+        )
+        assert response.status_code == 201
+        # Mongo stores milliseconds, so keep the order unambiguous
+        await asyncio.sleep(0.002)
+
+    saved = await db.push_subscriptions.distinct("endpoint")
+    assert sorted(saved) == sorted(endpoints[1:])
+
+
+@pytest.mark.asyncio
+async def test_delivery_runs_in_bounded_batches(db, student):
+    user_id, _ = student
+    total = push_service.PUSH_BATCH_SIZE + 1
+    await db.push_subscriptions.insert_many(
+        [
+            {**SUBSCRIPTION, "endpoint": f"{ENDPOINT}-{number}", "user_id": user_id}
+            for number in range(total)
+        ]
+    )
+    running, peak, sent = 0, 0, 0
+
+    async def deliver(subscription, data):
+        nonlocal running, peak, sent
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0)
+        running -= 1
+        sent += 1
+
+    with patch.object(push_service, "_deliver", deliver):
+        await push_service.notify_students(["asha@example.com"], "exam")
+
+    assert sent == total
+    assert peak == push_service.PUSH_BATCH_SIZE
 
 
 @pytest.mark.asyncio

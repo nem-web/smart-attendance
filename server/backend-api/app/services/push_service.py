@@ -31,6 +31,9 @@ PUSH_HOST_SUFFIXES = (
 PUSH_TIMEOUT_SECONDS = 10
 # How long the push service keeps a message for an offline device
 PUSH_TTL_SECONDS = 24 * 60 * 60
+MAX_SUBSCRIPTIONS_PER_USER = 5
+# How many sends run at the same time
+PUSH_BATCH_SIZE = 20
 
 # Fixed texts: no names, subjects or attendance data leave the server
 MESSAGES = {
@@ -68,14 +71,31 @@ def is_allowed_endpoint(endpoint: str) -> bool:
 
 async def save_subscription(user_id: str, endpoint: str, keys: dict) -> None:
     # An endpoint identifies one browser, which belongs to whoever opted in last
+    owner = ObjectId(user_id)
     await db.push_subscriptions.update_one(
         {"endpoint": endpoint},
         {
-            "$set": {"user_id": ObjectId(user_id), "keys": keys},
-            "$setOnInsert": {"created_at": datetime.now(timezone.utc)},
+            "$set": {
+                "user_id": owner,
+                "keys": keys,
+                "updated_at": datetime.now(timezone.utc),
+            }
         },
         upsert=True,
     )
+
+    # Drop the oldest ones over the cap. Trimming after the write also holds
+    # when two browsers subscribe at once.
+    extra = (
+        await db.push_subscriptions.find({"user_id": owner}, {"_id": 1})
+        .sort([("updated_at", -1), ("_id", -1)])
+        .skip(MAX_SUBSCRIPTIONS_PER_USER)
+        .to_list(None)
+    )
+    if extra:
+        await db.push_subscriptions.delete_many(
+            {"_id": {"$in": [s["_id"] for s in extra]}}
+        )
 
 
 async def delete_subscription(user_id: str, endpoint: str) -> int:
@@ -126,11 +146,10 @@ async def notify_students(emails: List[str], kind: str) -> None:
             {"email": {"$in": list(emails)}}, {"userId": 1}
         ).to_list(None)
         user_ids = [s["userId"] for s in students if s.get("userId")]
-        subscriptions = await db.push_subscriptions.find(
-            {"user_id": {"$in": user_ids}}
-        ).to_list(None)
+        cursor = db.push_subscriptions.find({"user_id": {"$in": user_ids}})
 
         data = json.dumps(MESSAGES[kind])
-        await asyncio.gather(*(_deliver(s, data) for s in subscriptions))
+        while batch := await cursor.to_list(PUSH_BATCH_SIZE):
+            await asyncio.gather(*(_deliver(s, data) for s in batch))
     except Exception as error:
         logger.warning("Push notification run failed: %s", type(error).__name__)
