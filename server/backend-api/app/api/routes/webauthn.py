@@ -122,9 +122,7 @@ async def request_recovery_otp(current_user: dict = Depends(get_current_user)):
                 "attendance_device_recovery_otp_hash": _otp_hash(
                     str(user_doc["_id"]), otp
                 ),
-                "attendance_device_recovery_otp_expires_at": datetime.now(
-                    timezone.utc
-                )
+                "attendance_device_recovery_otp_expires_at": datetime.now(timezone.utc)
                 + timedelta(minutes=RECOVERY_OTP_TTL_MINUTES),
                 "attendance_device_recovery_otp_attempts": 0,
             }
@@ -261,11 +259,7 @@ async def register_verify(
                 await db.users.update_one(
                     {"_id": user_doc["_id"]},
                     {
-                        "$pull": {
-                            "webauthn_credentials": {
-                                "credential_id": credential_id
-                            }
-                        }
+                        "$pull": {"webauthn_credentials": {"credential_id": credential_id}}
                     },
                 )
             code = 409 if isinstance(exc, AttendanceDeviceConflict) else 403
