@@ -218,7 +218,6 @@ def test_protected_root_still_works_with_valid_api_key():
     assert resp.json()["status"] == "running"
 
 
-
 @pytest.fixture
 def cors_client(monkeypatch):
     from app.core.config import Settings
@@ -283,7 +282,7 @@ def test_cors_rejects_unapproved_origin(cors_client):
 
     assert "access-control-allow-origin" not in response.headers
 
-    
+
 def test_ready_response_includes_cors_header(cors_client):
     origin = "https://studentcheck.vercel.app"
 
