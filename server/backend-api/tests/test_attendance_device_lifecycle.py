@@ -126,7 +126,9 @@ async def test_second_device_requires_recovery_then_replacement_revokes_prior():
     await enroll_or_replace(db, user, _verification(b"old"))
     with pytest.raises(RecoveryVerificationRequired):
         await enroll_or_replace(db, user, _verification(b"new"))
-    status = await enroll_or_replace(db, user, _verification(b"new"), recovery_verified=True)
+    status = await enroll_or_replace(
+        db, user, _verification(b"new"), recovery_verified=True
+    )
     assert status["has_active_device"] is True
     registry = list(db._db.attendance_device_credentials.find())
     by_hash = {doc["credential_id_hash"]: doc["status"] for doc in registry}
