@@ -164,9 +164,7 @@ export default function Analytics() {
           dateTo: end,
           classId: isGlobal ? undefined : selectedSubject,
         };
-        const trendRes = await fetchAttendanceTrend(trendParams).catch(() => ({
-          data: [],
-        }));
+        const trendRes = await fetchAttendanceTrend(trendParams);
 
         if (isMounted) {
           setTrendData(
@@ -460,16 +458,18 @@ export default function Analytics() {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--bg-primary)] p-6">
         <h2 className="text-xl font-bold text-[var(--text-main)]">
-          Failed to load analytics
+          {t("analytics.error_title")}
         </h2>
+
         <p className="text-[var(--text-body)] mt-2">
-          Something went wrong. Please try again.
+          {t("analytics.error_message")}
         </p>
+
         <button
           onClick={() => setRetryCount((count) => count + 1)}
           className="mt-4 px-5 py-2 rounded-lg bg-[var(--primary)] text-white"
         >
-          Retry
+          {t("analytics.retry")}
         </button>
       </div>
     );

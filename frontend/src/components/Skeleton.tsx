@@ -1,4 +1,5 @@
-import React from 'react';
+import React from "react";
+import { useTranslation } from "react-i18next";
 
 /**
  * Generic loading skeleton component for cards
@@ -77,8 +78,13 @@ export function LoadingFallback() {
   return (
     <div className="flex items-center justify-center min-h-screen">
       <div className="text-center">
-        <div className="inline-block h-12 w-12 animate-spin rounded-full border-4 border-solid border-indigo-600 border-r-transparent align-[-0.125em] motion-reduce:animate-[spin_1.5s_linear_infinite]" role="status">
-          <span className="!absolute !-m-px !h-px !w-px !overflow-hidden !whitespace-nowrap !border-0 !p-0 ![clip:rect(0,0,0,0)]">Loading...</span>
+        <div
+          className="inline-block h-12 w-12 animate-spin rounded-full border-4 border-solid border-indigo-600 border-r-transparent align-[-0.125em] motion-reduce:animate-[spin_1.5s_linear_infinite]"
+          role="status"
+        >
+          <span className="!absolute !-m-px !h-px !w-px !overflow-hidden !whitespace-nowrap !border-0 !p-0 ![clip:rect(0,0,0,0)]">
+            Loading...
+          </span>
         </div>
         <p className="mt-4 text-lg text-[var(--text-primary)]">Loading...</p>
       </div>
@@ -86,14 +92,19 @@ export function LoadingFallback() {
   );
 }
 
+/**
+ * Analytics page skeleton loading component
+ */
 export function AnalyticsSkeleton() {
+  const { t } = useTranslation();
+
   return (
     <div
       className="min-h-screen bg-[var(--bg-primary)] p-6 space-y-6 animate-pulse"
       role="status"
-      aria-label="Loading analytics"
+      aria-label={t("analytics.loading")}
     >
-      <span className="sr-only">Loading analytics...</span>
+      <span className="sr-only">{t("analytics.loading")}</span>
 
       {/* Header */}
       <div className="flex justify-between items-center">
@@ -132,6 +143,7 @@ export function AnalyticsSkeleton() {
         </div>
       </div>
 
+      {/* Leaderboard skeletons */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
         {[0, 1].map((index) => (
           <div

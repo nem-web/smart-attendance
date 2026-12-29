@@ -1,3 +1,4 @@
+
 import React from "react";
 import {
   render,
@@ -19,7 +20,6 @@ import {
 
 import { fetchMySubjects } from "../../api/teacher";
 
-// Mock API modules
 vi.mock("../../api/analytics", () => ({
   fetchSubjectAnalytics: vi.fn(),
   fetchGlobalStats: vi.fn(),
@@ -32,7 +32,6 @@ vi.mock("../../api/teacher", () => ({
   fetchMySubjects: vi.fn(),
 }));
 
-// Mock Recharts
 vi.mock("recharts", () => ({
   ResponsiveContainer: ({ children }) => (
     <div data-testid="chart-container">{children}</div>
@@ -76,9 +75,7 @@ describe("Analytics Page", () => {
     });
 
     fetchClassRisk.mockResolvedValue({
-      data: [
-        { className: "Grade 11C", attendancePercentage: 60 },
-      ],
+      data: [{ className: "Grade 11C", attendancePercentage: 60 }],
     });
 
     fetchAttendanceTrend.mockResolvedValue({ data: [] });
@@ -99,42 +96,24 @@ describe("Analytics Page", () => {
   it("renders global leaderboard by default", async () => {
     render(<Analytics />);
 
-    const bestList = await screen.findByTestId(
-      "best-performing-list"
-    );
+    const bestList = await screen.findByTestId("best-performing-list");
+    const supportList = screen.getByTestId("needing-support-list");
 
-    const supportList = screen.getByTestId(
-      "needing-support-list"
-    );
-
-    expect(
-      within(bestList).getByText("Grade 9A")
-    ).toBeInTheDocument();
-
-    expect(
-      within(bestList).getByText("Grade 10A")
-    ).toBeInTheDocument();
-
-    expect(
-      within(supportList).getByText("Grade 11C")
-    ).toBeInTheDocument();
-
-    expect(
-      within(bestList).queryByText("Rahul Kumar")
-    ).not.toBeInTheDocument();
+    expect(within(bestList).getByText("Grade 9A")).toBeInTheDocument();
+    expect(within(bestList).getByText("Grade 10A")).toBeInTheDocument();
+    expect(within(supportList).getByText("Grade 11C")).toBeInTheDocument();
+    expect(within(bestList).queryByText("Rahul Kumar")).not.toBeInTheDocument();
   });
 
   it("shows analytics skeleton while data is loading", async () => {
-    fetchAttendanceTrend.mockReturnValue(
-      new Promise(() => {})
-    );
+    fetchAttendanceTrend.mockReturnValue(new Promise(() => {}));
 
     render(<Analytics />);
 
     expect(
       await screen.findByRole("status", {
-        name: "Loading analytics",
-      })
+        name: "analytics.loading",
+      }),
     ).toBeInTheDocument();
   });
 
@@ -155,21 +134,11 @@ describe("Analytics Page", () => {
       expect(fetchSubjectAnalytics).toHaveBeenCalledWith("1");
     });
 
-    const bestList = await screen.findByTestId(
-      "best-performing-list"
-    );
+    const bestList = await screen.findByTestId("best-performing-list");
 
-    expect(
-      within(bestList).getByText("Rahul Kumar")
-    ).toBeInTheDocument();
-
-    expect(
-      within(bestList).getByText("Anjali Singh")
-    ).toBeInTheDocument();
-
-    expect(
-      within(bestList).queryByText("Grade 9A")
-    ).not.toBeInTheDocument();
+    expect(within(bestList).getByText("Rahul Kumar")).toBeInTheDocument();
+    expect(within(bestList).getByText("Anjali Singh")).toBeInTheDocument();
+    expect(within(bestList).queryByText("Grade 9A")).not.toBeInTheDocument();
   });
 
   it("allows retry after analytics fails", async () => {
@@ -188,10 +157,9 @@ describe("Analytics Page", () => {
 
     render(<Analytics />);
 
-    const retryButton = await screen.findByRole(
-      "button",
-      { name: "Retry" }
-    );
+    const retryButton = await screen.findByRole("button", {
+      name: "analytics.retry",
+    });
 
     fireEvent.click(retryButton);
 
@@ -200,7 +168,7 @@ describe("Analytics Page", () => {
     });
 
     expect(
-      await screen.findByTestId("best-performing-list")
+      await screen.findByTestId("best-performing-list"),
     ).toBeInTheDocument();
   });
 
@@ -212,43 +180,33 @@ describe("Analytics Page", () => {
       .mockReturnValueOnce(
         new Promise((resolve) => {
           resolveTrendRequest = resolve;
-        })
+        }),
       );
 
     render(<Analytics />);
 
-    // Wait until initial analytics finishes loading.
-    expect(
-      await screen.findByText("Grade 9A")
-    ).toBeInTheDocument();
+    expect(await screen.findByText("Grade 9A")).toBeInTheDocument();
 
-    // Open the period dropdown using its actual translated label.
     fireEvent.click(
       screen.getByRole("button", {
         name: "analytics.chart.month",
-      })
+      }),
     );
 
-    // Select the Week period.
     fireEvent.click(
       screen.getByRole("button", {
         name: "analytics.chart.week",
-      })
+      }),
     );
 
-    // Skeleton should appear while the new request is pending.
     expect(
       await screen.findByRole("status", {
-        name: "Loading analytics",
-      })
+        name: "analytics.loading",
+      }),
     ).toBeInTheDocument();
 
-    // Previous results must not be visible.
-    expect(
-      screen.queryByText("Grade 9A")
-    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Grade 9A")).not.toBeInTheDocument();
 
-    // Complete the pending request.
     resolveTrendRequest({ data: [] });
 
     await waitFor(() => {
@@ -257,23 +215,20 @@ describe("Analytics Page", () => {
   });
 
   it("renders empty states when analytics has no results", async () => {
-  fetchTopPerformers.mockResolvedValue({ data: [] });
-  fetchClassRisk.mockResolvedValue({ data: [] });
+    fetchTopPerformers.mockResolvedValue({ data: [] });
+    fetchClassRisk.mockResolvedValue({ data: [] });
 
-  render(<Analytics />);
+    render(<Analytics />);
 
-  const bestList = await screen.findByTestId(
-    "best-performing-list"
-  );
+    const bestList = await screen.findByTestId("best-performing-list");
+    const supportList = screen.getByTestId("needing-support-list");
 
-  const supportList = screen.getByTestId(
-    "needing-support-list"
-  );
+    expect(
+      within(bestList).getByText("analytics.lists.no_top_performers"),
+    ).toBeInTheDocument();
 
-  expect(bestList).toBeInTheDocument();
-  expect(supportList).toBeInTheDocument();
-
-  expect(within(bestList).queryByText("Grade 9A")).not.toBeInTheDocument();
-  expect(within(supportList).queryByText("Grade 11C")).not.toBeInTheDocument();
-});
+    expect(
+      within(supportList).getByText("analytics.lists.no_classes_at_risk"),
+    ).toBeInTheDocument();
+  });
 });
