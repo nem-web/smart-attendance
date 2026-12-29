@@ -93,7 +93,9 @@ class FileSecurityValidator:
             if re.search(pattern, filename, re.IGNORECASE):
                 logger.warning(f"Dangerous pattern detected in filename: {filename}")
                 # Generate safe filename based on hash
-                safe_name = hashlib.md5(filename.encode()).hexdigest()[:8]
+                safe_name = hashlib.md5(
+                    filename.encode(), usedforsecurity=False
+                ).hexdigest()[:8]
                 extension = self._extract_safe_extension(filename)
                 return f"file_{safe_name}{extension}"
 

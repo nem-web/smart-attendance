@@ -54,7 +54,9 @@ def download_model():
             print(f"  {url}")
             try:
                 tmp_target = TARGET_PATH.with_suffix(f"{TARGET_PATH.suffix}.tmp")
-                urllib.request.urlretrieve(url, tmp_target)
+                urllib.request.urlretrieve(
+                    url, tmp_target
+                )  # nosec B310 - URL candidates are fixed HTTPS model sources
                 if tmp_target.exists() and tmp_target.stat().st_size > 1024:
                     tmp_target.replace(TARGET_PATH)
                     print(f"✓ Successfully downloaded model to {TARGET_PATH}")
@@ -81,7 +83,9 @@ def download_model():
                 f"{LANDMARKER_TARGET_PATH.suffix}.tmp"
             )
             # from urllib.request import urlretrieve # Removed redundant import
-            urllib.request.urlretrieve(FACE_LANDMARKER_MODEL_URL, tmp_landmarker)
+            urllib.request.urlretrieve(
+                FACE_LANDMARKER_MODEL_URL, tmp_landmarker
+            )  # nosec B310 - URL is a fixed HTTPS model source
             if tmp_landmarker.exists() and tmp_landmarker.stat().st_size > 1024:
                 tmp_landmarker.replace(LANDMARKER_TARGET_PATH)
                 print(

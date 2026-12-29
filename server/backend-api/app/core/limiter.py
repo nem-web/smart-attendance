@@ -61,7 +61,7 @@ def get_teacher_rate_limit_key(request: Request) -> str:
             decoded = decode_jwt(token)
             if decoded.get("role") == "teacher" and decoded.get("user_id"):
                 return f"teacher_id:{decoded['user_id']}"
-        except Exception:
+        except Exception:  # nosec B110 - fall back to IP when token parsing fails
             pass
     return f"ip:{get_client_ip_for_rate_limit(request)}"
 

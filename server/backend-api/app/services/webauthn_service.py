@@ -49,7 +49,7 @@ async def generate_reg_options(
                         "transports": cred.get("transports", []),
                     }
                 )
-            except Exception:
+            except Exception:  # nosec B110 - malformed credentials are skipped
                 pass  # Ignore malformed credentials
 
     options = generate_registration_options(

@@ -40,7 +40,7 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
                 )
                 if user_id:
                     structlog.contextvars.bind_contextvars(user_id=user_id)
-            except Exception:
+            except Exception:  # nosec B110 - correlation logging is best effort
                 pass  # safely ignore logging failures for auth
 
         start_time = time.time()
