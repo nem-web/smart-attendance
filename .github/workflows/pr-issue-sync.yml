@@ -2,7 +2,7 @@ name: Pull request issue sync
 
 on:
   pull_request_target:
-    types: [opened, edited, reopened]
+    types: [opened, edited, reopened, synchronize]
 
 permissions:
   issues: write
@@ -21,17 +21,42 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const pullNumber = context.issue.number;
-            // Assign the PR to the person who raised it
+            // Assign the PR opener when the PR has no assignee.
+            // Assignment is best effort so an ineligible opener does not
+            // prevent the linked issue labels/details from syncing.
             const author = context.payload.pull_request.user;
-            if (context.payload.action === 'opened' && author.type !== 'Bot') {
-              const { data: assigned } = await github.rest.issues.addAssignees({
-                owner,
-                repo,
-                issue_number: pullNumber,
-                assignees: [author.login],
-              });
-              if (!assigned.assignees.some(a => a.login === author.login)) {
-                core.warning(`GitHub did not allow assigning ${author.login}.`);
+            if (
+              ['opened', 'edited', 'reopened'].includes(context.payload.action) &&
+              author &&
+              author.type !== 'Bot'
+            ) {
+              try {
+                const { data: prIssue } = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: pullNumber,
+                });
+
+                if ((prIssue.assignees || []).length === 0) {
+                  const { data: assigned } = await github.rest.issues.addAssignees({
+                    owner,
+                    repo,
+                    issue_number: pullNumber,
+                    assignees: [author.login],
+                  });
+
+                  if (!assigned.assignees.some(a => a.login === author.login)) {
+                    core.warning(`GitHub did not assign PR opener ${author.login}.`);
+                  }
+                }
+              } catch (error) {
+                if ([403, 404, 422].includes(error.status)) {
+                  core.warning(
+                    `Could not assign PR opener ${author.login}; continuing label sync: ${error.message}`
+                  );
+                } else {
+                  throw error;
+                }
               }
             }
 

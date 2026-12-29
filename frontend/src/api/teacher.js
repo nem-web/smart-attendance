@@ -19,8 +19,13 @@ export const fetchMySubjects = async () => {
   return res.data;
 };
 
-export const fetchSubjectStudents = async (subjectId) => {
-  const res = await api.get(`/settings/teachers/subjects/${subjectId}/students`);
+export const fetchSubjectStudents = async (subjectId, params) => {
+  const config =
+    params && Object.keys(params).length > 0 ? { params } : undefined;
+  const res = await api.get(
+    `/settings/teachers/subjects/${subjectId}/students`,
+    config
+  );
   return res.data;
 };
 

@@ -5,7 +5,6 @@ on:
     types: [closed]
 
 permissions:
-  contents: read
   pull-requests: write
   issues: write
 
@@ -21,49 +20,84 @@ jobs:
             const { owner, repo } = context.repo;
             const pr = context.payload.pull_request;
 
-            // 1. Issues GitHub has linked to this PR
-            const data = await github.graphql(`
-              query($owner: String!, $repo: String!, $number: Int!) {
-                repository(owner: $owner, name: $repo) {
-                  pullRequest(number: $number) {
-                    closingIssuesReferences(first: 20) {
-                      nodes { number repository { nameWithOwner } }
+            const issues = new Set();
+
+            // Resolve GitHub-linked closing references when available.
+            try {
+              const data = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      closingIssuesReferences(first: 50) {
+                        nodes {
+                          number
+                          repository { nameWithOwner }
+                        }
+                      }
                     }
                   }
+                }`,
+                { owner, repo, number: pr.number }
+              );
+
+              const linked =
+                data.repository?.pullRequest?.closingIssuesReferences?.nodes || [];
+
+              for (const issue of linked) {
+                if (issue.repository?.nameWithOwner === `${owner}/${repo}`) {
+                  issues.add(issue.number);
                 }
-              }`, { owner, repo, number: pr.number });
+              }
+            } catch (error) {
+              core.warning(
+                `Could not fetch linked issues for PR #${pr.number}: ${error.message}`
+              );
+            }
 
-            const issues = new Set(
-              data.repository.pullRequest.closingIssuesReferences.nodes
-                .filter(i => i.repository.nameWithOwner === `${owner}/${repo}`)
-                .map(i => i.number)
-            );
-
-            // 2. Fallback: "Closes #12" etc. in the PR description
+            // Fallback for closing keywords in the PR description.
             const text = (pr.body || '').replace(/<!--[\s\S]*?-->/g, '');
-            const regex = /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b\s*:?\s*#(\d+)/gi;
-            for (const m of text.matchAll(regex)) issues.add(Number(m[1]));
+            const closingPattern =
+              /\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\b\s*:?\s*#(\d+)/gi;
 
-            // 3. Close them
+            for (const match of text.matchAll(closingPattern)) {
+              issues.add(Number(match[1]));
+            }
+
+            // Issue closure is best effort. A failure must not prevent
+            // the contributor thank-you from being posted.
             for (const number of issues) {
               try {
-                const { data: issue } = await github.rest.issues.get({ owner, repo, issue_number: number });
-                if (issue.pull_request || issue.state === 'closed') continue;
-                await github.rest.issues.update({
-                  owner, repo, issue_number: number,
-                  state: 'closed', state_reason: 'completed'
+                const { data: issue } = await github.rest.issues.get({
+                  owner,
+                  repo,
+                  issue_number: number
                 });
-              } catch (e) {
-                core.warning(`Could not close #${number}: ${e.message}`);
+
+                if (issue.pull_request || issue.state === 'closed') continue;
+
+                await github.rest.issues.update({
+                  owner,
+                  repo,
+                  issue_number: number,
+                  state: 'closed',
+                  state_reason: 'completed'
+                });
+              } catch (error) {
+                core.warning(
+                  `Could not close linked issue #${number}: ${error.message}`
+                );
               }
             }
 
-            // 4. Thank the contributor
+            // Always attempt the thank-you after the close attempts.
+            const contributor = pr.user?.login || 'the contributor';
             await github.rest.issues.createComment({
-              owner, repo, issue_number: pr.number,
+              owner,
+              repo,
+              issue_number: pr.number,
               body: [
                 '## ✅ Merged!',
-                `Thank you @${pr.user.login} for your contribution! 🚀`,
+                `Thank you @${contributor} for your contribution! 🚀`,
                 `👉 [View open issues](https://github.com/${owner}/${repo}/issues)`
               ].join('\n\n')
             });
