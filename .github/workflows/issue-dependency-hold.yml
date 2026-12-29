@@ -3,6 +3,9 @@ name: Sync issue dependency holds
 on:
   issues:
     types: [opened, edited, closed, reopened, labeled, unlabeled]
+  pull_request:
+    types: [closed]
+  workflow_dispatch:
 
 permissions:
   issues: write
