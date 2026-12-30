@@ -61,8 +61,11 @@ def get_teacher_rate_limit_key(request: Request) -> str:
             decoded = decode_jwt(token)
             if decoded.get("role") == "teacher" and decoded.get("user_id"):
                 return f"teacher_id:{decoded['user_id']}"
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug(
+                "Unable to resolve teacher rate-limit key from token",
+                error_type=type(exc).__name__,
+            )
     return f"ip:{get_client_ip_for_rate_limit(request)}"
 
 
