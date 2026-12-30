@@ -67,6 +67,7 @@ class BrevoEmailService:
                 request=response.request,
                 response=response,
             )
+
     @staticmethod
     async def send_otp_email(to_email: str, user_name: str, otp: str) -> None:
         """
