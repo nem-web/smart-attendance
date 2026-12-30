@@ -80,6 +80,32 @@ def _prune_close_receipts(now: float | None = None) -> None:
         _closed_session_receipts.pop(oldest_key, None)
 
 
+def _is_subject_teacher(subject: Dict[str, Any] | None, user_id: Any) -> bool:
+    """Return True if user_id matches the subject's teacher_id or professor_ids."""
+    if not isinstance(subject, dict) or user_id is None:
+        return False
+    normalized_user_id = str(user_id).strip()
+    if not normalized_user_id:
+        return False
+
+    allowed_teachers: set[str] = set()
+    professor_ids = subject.get("professor_ids")
+    if isinstance(professor_ids, (list, tuple, set)):
+        for pid in professor_ids:
+            if pid is not None:
+                normalized_pid = str(pid).strip()
+                if normalized_pid:
+                    allowed_teachers.add(normalized_pid)
+
+    teacher_id = subject.get("teacher_id")
+    if teacher_id is not None:
+        normalized_teacher_id = str(teacher_id).strip()
+        if normalized_teacher_id:
+            allowed_teachers.add(normalized_teacher_id)
+
+    return normalized_user_id in allowed_teachers
+
+
 async def _authorize_session_control(
     auth_user: Dict[str, Any], subject_id: Any, owner_id: Any
 ) -> bool:
@@ -206,13 +232,11 @@ async def handle_join_session(sid, data):
         await sio.emit("scan_error", {"message": "Subject not found"}, room=sid)
         return
 
-    if auth_user.get("role") != "admin":
-        allowed_teachers = {str(pid) for pid in subject.get("professor_ids", [])}
-        if subject.get("teacher_id") is not None:
-            allowed_teachers.add(str(subject["teacher_id"]))
-        if str(auth_user["user_id"]) not in allowed_teachers:
-            await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
-            return
+    if auth_user.get("role") != "admin" and not _is_subject_teacher(
+        subject, auth_user.get("user_id")
+    ):
+        await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+        return
 
     if "latitude" in data and "longitude" in data:
         lat = float(data["latitude"])
@@ -497,8 +521,10 @@ async def handle_process_frame(sid, data):
         # Fetch subject and enrolled students
         try:
             subject_oid = ObjectId(subject_id)
+            # Include teacher_id so primary owners match join_session authorization.
             subject = await db.subjects.find_one(
-                {"_id": subject_oid}, {"students": 1, "professor_ids": 1}
+                {"_id": subject_oid},
+                {"students": 1, "professor_ids": 1, "teacher_id": 1},
             )
         except bson_errors.InvalidId:
             subject = None
@@ -507,9 +533,7 @@ async def handle_process_frame(sid, data):
             await sio.emit("ml_error", {"message": "Subject not found"}, room=sid)
             return
 
-        if user.get("role") != "admin" and ObjectId(user_id) not in subject.get(
-            "professor_ids", []
-        ):
+        if user.get("role") != "admin" and not _is_subject_teacher(subject, user_id):
             await sio.emit("ml_error", {"message": "Forbidden"}, room=sid)
             return
 
