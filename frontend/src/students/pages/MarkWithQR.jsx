@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import {
     ArrowLeft,
@@ -14,11 +14,22 @@ import api from "../../api/axiosClient";
 import QRScanner from "../components/QRScanner";
 import DeviceBindingOTPModal from "../../components/DeviceBindingOtpModal";
 import { authenticateDevice } from "../../api/webauthn";
-// import { toast } from "react-hot-toast";
+
+const MAX_LOCATION_AGE_MS = 60000;
+
+function locate(enableHighAccuracy) {
+    return new Promise((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+            enableHighAccuracy,
+            timeout: 10000,
+            maximumAge: enableHighAccuracy ? 10000 : MAX_LOCATION_AGE_MS,
+        });
+    });
+}
 
 export default function MarkWithQR() {
     const navigate = useNavigate();
-    const [showScanner, setShowScanner] = useState(false);
+    const preparedScan = useRef(null);
     const [status, setStatus] = useState("idle"); // idle, scanning, geolocating, submitting, success, error, verifying_bio
     const [errorMsg, setErrorMsg] = useState("");
     const [showDeviceBindingModal, setShowDeviceBindingModal] = useState(false);
@@ -41,120 +52,61 @@ export default function MarkWithQR() {
         }
     }, [DEVICE_BINDING_STATE_VALIDITY_MS]);
 
-    const startScanning = () => {
+    const startScanning = async () => {
+        preparedScan.current = null;
+        setErrorMsg("");
         if (!navigator.geolocation) {
             setStatus("error");
             setErrorMsg("Geolocation is not supported by your browser.");
             return;
         }
-        
-        // Request location permission upfront
-        setStatus("geolocating");
-        navigator.geolocation.getCurrentPosition(
-            () => {
-                // Permission granted and location found
-                setStatus("scanning");
-                setShowScanner(true);
-                setErrorMsg("");
-            },
-            (error) => {
-                setStatus("error");
-                switch (error.code) {
-                    case error.PERMISSION_DENIED:
-                        setErrorMsg("Location access is required to verify you are in class.");
-                        break;
-                    case error.POSITION_UNAVAILABLE:
-                        setErrorMsg("Location information is unavailable. Please try again.");
-                        break;
-                    case error.TIMEOUT:
-                        setErrorMsg("Location request timed out. Retrying with lower accuracy...");
-                        // Fallback to low accuracy
-                        navigator.geolocation.getCurrentPosition(
-                            () => {
-                                setStatus("scanning");
-                                setShowScanner(true);
-                                setErrorMsg("");
-                            },
-                            () => {
-                                setStatus("error");
-                                setErrorMsg("Location request timed out. Please check your GPS settings.");
-                            },
-                            { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
-                        );
-                        return;
-                    default:
-                        setStatus("error"); // Ensure status is error even for default case
-                        setErrorMsg("An unknown error occurred while getting location.");
-                        break;
-                }
-            },
-            { enableHighAccuracy: true, timeout: 10000, maximumAge: 10000 }
-        );
-    };
 
-    const handleScanSuccess = async (decodedText) => {
-        // Stop scanning immediately
-        setShowScanner(false);
-        
-        if (!decodedText) {
+        // Start WebAuthn from the button click, before the QR lifetime matters.
+        setStatus("verifying_bio");
+        let credential;
+        try {
+            credential = await authenticateDevice();
+            if (!credential) throw new Error("No device proof received.");
+        } catch (error) {
             setStatus("error");
-            setErrorMsg("Could not read the QR code. Please scan again.");
+            const cancelled = error.name === "NotAllowedError" || /cancelled/i.test(error.message);
+            setErrorMsg(cancelled
+                ? "Biometric check cancelled. Attendance not marked."
+                : `Device verification failed: ${error.message || "Unknown error"}`);
             return;
         }
 
-        setStatus("submitting");
-
-        // Use the location we hopefully already have, or get it again
-        navigator.geolocation.getCurrentPosition(
-            (position) => {
-                const { latitude, longitude } = position.coords;
-                submitAttendance(decodedText, latitude, longitude);
-            },
-            (err) => {
-                console.error("Location error during submission:", err);
-                if (err.code === err.TIMEOUT) {
-                    // Fallback to low accuracy
-                    navigator.geolocation.getCurrentPosition(
-                        (pos) => {
-                            const { latitude, longitude } = pos.coords;
-                            submitAttendance(decodedText, latitude, longitude);
-                        },
-                        () => {
-                            setStatus("error");
-                            setErrorMsg("Could not retrieve location for verification.");
-                        },
-                        { enableHighAccuracy: false, timeout: 10000, maximumAge: 60000 }
-                    );
-                    return;
-                }
-                setStatus("error");
-                setErrorMsg("Could not retrieve location for verification.");
-            },
-            { enableHighAccuracy: true, timeout: 10000, maximumAge: 20000 } // Allow slightly older cached position
-        );
+        setStatus("geolocating");
+        try {
+            const position = await locate(true).catch((error) => {
+                if (error.code != null && error.code === error.TIMEOUT) return locate(false);
+                throw error;
+            });
+            const { latitude, longitude } = position.coords;
+            preparedScan.current = {
+                credential,
+                location: { lat: latitude, lng: longitude },
+                locatedAt: position.timestamp ?? Date.now(),
+            };
+            setStatus("scanning");
+        } catch (error) {
+            setStatus("error");
+            setErrorMsg(error.code != null && error.code === error.PERMISSION_DENIED
+                ? "Location access is required to verify you are in class."
+                : "Could not retrieve your location. Check your GPS settings and try again.");
+        }
     };
 
-    const submitAttendance = async (qrToken, lat, lng) => {
-        let webauthnCredential = null;
-
-        try {
-            // Attempt biometric authentication
-            setStatus("verifying_bio");
-            webauthnCredential = await authenticateDevice();
-        } catch (err) {
-            console.error("Biometric auth failed:", err);
-            
-            // If the user explicitly cancelled, we stop.
-            if (err.name === 'NotAllowedError' || err.message.includes("cancelled")) {
-                 setStatus("error");
-                 setErrorMsg("Biometric check cancelled. Attendance not marked.");
-                 return;
-            }
-
-            // CRITICAL: If biometric auth is REQUIRED, we must NOT proceed on error.
-            // For now, we assume it is required.
+    const handleScanSuccess = async (qrToken) => {
+        const scan = preparedScan.current;
+        if (!scan) return;
+        // Consume this preparation once. No permission prompts or GPS waits after decoding.
+        preparedScan.current = null;
+        if (!qrToken || Date.now() - scan.locatedAt > MAX_LOCATION_AGE_MS) {
             setStatus("error");
-            setErrorMsg(`Biometric Verification Failed: ${err.message || "Unknown error"}`);
+            setErrorMsg(qrToken
+                ? "Your location is out of date. Please verify again and rescan."
+                : "Could not read the QR code. Please scan again.");
             return;
         }
 
@@ -162,8 +114,8 @@ export default function MarkWithQR() {
         try {
             const response = await api.post("/attendance/qr-mark", {
                 qr_token: qrToken,
-                location: { lat, lng },
-                webauthn_credential: webauthnCredential,
+                location: scan.location,
+                webauthn_credential: scan.credential,
             });
             setStatus(response.data.proxy_suspected ? "proxy" : "success");
             sessionStorage.removeItem("deviceBindingRequired");
@@ -191,7 +143,6 @@ export default function MarkWithQR() {
     const handleDeviceBindingSuccess = () => {
         setShowDeviceBindingModal(false);
         sessionStorage.removeItem("deviceBindingRequired");
-        // A short-lived code may have expired during device verification.
         startScanning();
     };
 
@@ -224,7 +175,7 @@ export default function MarkWithQR() {
                         <div className="space-y-3">
                             <h2 className="text-2xl font-black text-[var(--text-main)] leading-tight">Ready to check in?</h2>
                             <p className="text-[var(--text-body)]/80 text-sm max-w-xs mx-auto">
-                                Scan the QR code displayed on your teacher&apos;s screen to mark your attendance instantly.
+                                Approve your passkey and allow location access, then scan the code on your teacher&apos;s screen.
                             </p>
                         </div>
 
@@ -274,8 +225,8 @@ export default function MarkWithQR() {
                             </h3>
                             <p className="text-[var(--text-body)]/80 text-sm">
                                 {status === "geolocating"
-                                    ? "We&apos;re verifying you&apos;re in the classroom."
-                                    : status === "verifying_bio" ? "Please verify your identity using your device biometrics." : "Hang tight, we&apos;re marking your attendance."}
+                                    ? "We’re checking your location before opening the camera."
+                                    : status === "verifying_bio" ? "Approve the passkey request on your registered device." : "Hang tight, we&apos;re marking your attendance."}
                             </p>
                         </div>
                     </div>
@@ -369,11 +320,11 @@ export default function MarkWithQR() {
                     </div>
                 )}
 
-                {showScanner && (
+                {status === "scanning" && (
                     <QRScanner
                         onScanSuccess={handleScanSuccess}
                         onClose={() => {
-                            setShowScanner(false);
+                            preparedScan.current = null;
                             setStatus("idle");
                         }}
                     />

@@ -185,26 +185,35 @@ async def validate_qr_and_mark(
             await release_nonce(nonce_key)
             raise
 
-        # The mark is committed. A notification failure must not suggest that
-        # the student needs to retry, or enqueue a second write on socket close.
-        try:
-            await notify_scan(record, student_oid)
-        except Exception:
-            logger.exception("Could not deliver committed attendance to the live room")
-        record["_id"] = str(record["_id"])
-        return record
+    # The mark is committed. A notification failure must not suggest that
+    # the student needs to retry, or enqueue a second write on socket close.
+    try:
+        await notify_scan(record, student_oid, claims["generation"])
+    except Exception:
+        logger.exception("Could not deliver committed attendance to the live room")
+    record["_id"] = str(record["_id"])
+    return record
 
 
-async def notify_scan(record, student_oid):
+async def notify_scan(record, student_oid, generation):
     student = (
         await db.students.find_one({"userId": student_oid}, {"name": 1, "roll": 1})
         or {}
     )
+    # The lookup may have outlived the original room. Check immediately
+    # before emitting, and tag the event for clients that rejoin in transit.
+    try:
+        sessions.require_qr_session(
+            record["session_id"], record["course_id"], record["teacher_id"], generation
+        )
+    except HTTPException:
+        return
     location = record["location"] or {}
     await sessions.sio.emit(
         "student_scanned",
         {
             "sessionId": record["session_id"],
+            "generation": generation,
             "subjectId": record["course_id"],
             "student": {
                 "id": str(student_oid),

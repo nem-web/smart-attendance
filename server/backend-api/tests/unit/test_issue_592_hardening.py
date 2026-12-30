@@ -1181,7 +1181,9 @@ async def test_stop_and_save_session_serializes_concurrent_calls(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_signed_qr_emits_nested_student_payload(monkeypatch):
+async def test_signed_qr_emits_nested_student_payload(monkeypatch, live_qr):
+    course_id = str(ObjectId())
+    live_qr(course_id, room="s_qr")
     student_oid = ObjectId()
     database = MagicMock()
     database.students.find_one = AsyncMock(
@@ -1197,15 +1199,18 @@ async def test_signed_qr_emits_nested_student_payload(monkeypatch):
     await qr_service.notify_scan(
         {
             "session_id": "s_qr",
-            "course_id": str(ObjectId()),
+            "course_id": course_id,
+            "teacher_id": str(live_qr.teacher),
             "marked_at": "2026-04-02T10:00:00Z",
             "location": {"lat": 10, "lng": 20},
             "proxy_suspected": False,
             "distance": 0,
         },
         student_oid,
+        "test:1",
     )
     assert emitted[0][2] == "s_qr"
+    assert emitted[0][1]["generation"] == "test:1"
     scanned_events = [d for ev, d, _ in emitted if ev == "student_scanned"]
     assert len(scanned_events) == 1
     payload = scanned_events[0]

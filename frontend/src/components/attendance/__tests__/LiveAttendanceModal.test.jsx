@@ -283,6 +283,21 @@ describe("LiveAttendanceModal", () => {
     expect(removedEvents).toContain("scan_error");
   });
 
+  it("ignores delayed scan notifications from a previous room generation", async () => {
+    socket.connected = true;
+    socket.emit.mockImplementation((event, payload, ack) => {
+      if (event === "join_session") ack({ sessionId: payload.sessionId, generation: "new" });
+    });
+    render(<LiveAttendanceModal sessionId="session-1" subjectId="subject-1" onClose={vi.fn()} />);
+    await screen.findByText(/0 checked in/);
+    const onScan = socket.on.mock.calls.find(([event]) => event === "student_scanned")[1];
+    const scan = { sessionId: "session-1", subjectId: "subject-1", student: { id: "student-1" } };
+    await act(async () => onScan({ ...scan, generation: "old" }));
+    expect(screen.getByText(/0 checked in/)).toBeInTheDocument();
+    await act(async () => onScan({ ...scan, generation: "new" }));
+    expect(await screen.findByText(/1 checked in/)).toBeInTheDocument();
+  });
+
   it("handles both nested student and flat studentId student_scanned payloads", async () => {
     socket.connected = true;
     let studentScannedCb = null;

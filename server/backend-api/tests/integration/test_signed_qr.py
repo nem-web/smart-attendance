@@ -185,3 +185,70 @@ async def test_disconnected_teacher_pauses_issuance_and_scans(classroom, client,
     assert result.status_code == 403
     assert (await classroom.scan()).status_code == 403
     assert await db.attendance.count_documents({}) == 0
+
+
+async def test_slow_notification_does_not_lock_or_follow_reused_room(
+    classroom, db, client, monkeypatch
+):
+    lookup_started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def slow_lookup(*args, **kwargs):
+        lookup_started.set()
+        await resume.wait()
+        return {"name": "Alice"}
+
+    monkeypatch.setattr(db, "students", SimpleNamespace(find_one=slow_lookup))
+    pending = asyncio.create_task(classroom.scan())
+    try:
+        await asyncio.wait_for(lookup_started.wait(), timeout=5)
+        assert await db.attendance.count_documents({}) == 1
+        refresh = await asyncio.wait_for(
+            client.get(
+                "/qr/generate", params=classroom.params, headers=classroom.headers
+            ),
+            timeout=3,
+        )
+        assert refresh.status_code == 200
+        closed = await asyncio.wait_for(
+            sockets.stop_and_save_session(classroom.room["sessionId"]), timeout=3
+        )
+        assert closed["ok"]
+        joined = await sockets.handle_join_session("teacher", classroom.room)
+        assert joined["generation"] != classroom.params["generation"]
+    finally:
+        resume.set()
+        response = await pending
+    assert response.status_code == 200
+    assert not any(
+        call.args[0] == "student_scanned" for call in sockets.sio.emit.await_args_list
+    )
+
+
+async def test_notification_failure_does_not_undo_committed_scan(classroom, db):
+    sockets.sio.emit.side_effect = RuntimeError("socket unavailable")
+    assert (await classroom.scan()).status_code == 200
+    assert (await classroom.scan()).status_code == 409
+    assert await db.attendance.count_documents({}) == 1
+
+
+async def test_slow_socket_delivery_does_not_block_another_scan(classroom, db):
+    sending = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def delay_first(event, data, **kwargs):
+        if event == "student_scanned" and data["student"]["id"] == str(classroom.alice):
+            sending.set()
+            await resume.wait()
+
+    sockets.sio.emit.side_effect = delay_first
+    first = asyncio.create_task(classroom.scan())
+    try:
+        await asyncio.wait_for(sending.wait(), timeout=5)
+        second = await asyncio.wait_for(classroom.scan(classroom.bob), timeout=3)
+        assert second.status_code == 200
+    finally:
+        resume.set()
+        response = await first
+    assert response.status_code == 200
+    assert await db.attendance.count_documents({}) == 2

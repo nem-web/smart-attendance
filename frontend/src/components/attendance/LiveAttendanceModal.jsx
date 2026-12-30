@@ -172,6 +172,7 @@ export default function LiveAttendanceModal({
     const onStudentScanned = (data) => {
       if (confirmation.current) return;
       if (data?.sessionId && data.sessionId !== sessionId) return;
+      if (data?.generation != null && data.generation !== sessionGenerationRef.current) return;
       if (data?.subjectId && data.subjectId !== subjectId) return;
       // The HTTP scan route sends student.id, the socket service sends studentId.
       const id = data?.student?.id || data?.studentId;
