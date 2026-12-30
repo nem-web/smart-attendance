@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException, Response
 
 from app.api.routes.attendance import (
+    VideoSessionProcessRequest,
     get_video_session_policy,
     process_video_session_attendance,
 )
@@ -49,7 +50,9 @@ async def test_video_processing_rejects_raw_retention_without_consent():
             session_id="sess-video-1",
             request=request,
             response=Response(),
-            payload={"frames": [], "retain_raw_video": True, "consent_granted": False},
+            payload=VideoSessionProcessRequest(
+                frames=[], retain_raw_video=True, consent_granted=False
+            ),
             current_user={"id": "t1", "role": "teacher"},
         )
 
@@ -71,7 +74,7 @@ async def test_video_processing_requires_active_session():
             session_id="missing-sess",
             request=request,
             response=Response(),
-            payload={"frames": []},
+            payload=VideoSessionProcessRequest(frames=[]),
             current_user={"id": "t1", "role": "teacher"},
         )
 
@@ -117,17 +120,27 @@ async def test_video_processing_returns_review_candidates_on_success():
     )
     request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
 
-    with patch("app.api.routes.attendance.db", db):
+    with (
+        patch("app.api.routes.attendance.db", db),
+        patch(
+            "app.services.ml_client.ml_client.match_faces",
+            new_callable=AsyncMock,
+            side_effect=[
+                {"matches": [{"student_id": "s1", "confidence": 0.91}]},
+                {"matches": [{"student_id": "s2", "confidence": 0.40}]},
+            ],
+        ),
+    ):
         result = await process_video_session_attendance(
             session_id="sess-video-1",
             request=request,
             response=Response(),
-            payload={
-                "frames": [
-                    {"student_id": "s1", "confidence": 0.91},
-                    {"student_id": "s2", "confidence": 0.40},
+            payload=VideoSessionProcessRequest(
+                frames=[
+                    {"image": "base64-frame-1"},
+                    {"image": "base64-frame-2"},
                 ]
-            },
+            ),
             current_user={"id": "t1", "role": "teacher"},
         )
 
