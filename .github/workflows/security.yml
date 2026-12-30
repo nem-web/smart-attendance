@@ -3,6 +3,8 @@ name: Security Scan
 on:
   push:
     branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
   schedule:
     - cron: '0 0 * * 0' # Weekly on Sunday
   workflow_dispatch:
@@ -53,6 +55,10 @@ jobs:
   secrets-scan:
     runs-on: ubuntu-latest
     name: Gitleaks
+    # gitleaks-action lists the commits of a pull request through the API
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,3 +66,5 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Fork pull requests get a read-only token, so commenting would fail
+          GITLEAKS_ENABLE_COMMENTS: false

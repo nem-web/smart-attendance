@@ -15,8 +15,26 @@ pytestmark = pytest.mark.asyncio
 
 @pytest_asyncio.fixture
 async def roster(db, login_teacher, student_token_header):
+    from app.services.attendance_device_service import ACTIVE, credential_id_hash
+
     teacher, subject, student = ObjectId(), ObjectId(), ObjectId()
-    await db.users.insert_one({"_id": student, "role": "student", "name": "Sam"})
+    cred_id = "roster-qr-cred"
+    await db.users.insert_one(
+        {
+            "_id": student,
+            "role": "student",
+            "name": "Sam",
+            "webauthn_credentials": [{"credential_id": cred_id, "status": ACTIVE}],
+        }
+    )
+    await db.attendance_device_credentials.insert_one(
+        {
+            "user_id": student,
+            "credential_id": cred_id,
+            "credential_id_hash": credential_id_hash(cred_id),
+            "status": ACTIVE,
+        }
+    )
     await db.students.insert_one({"userId": student, "subjects": [subject]})
     await db.subjects.insert_one(
         {
@@ -49,19 +67,30 @@ async def confirm(client, roster, present, day=None):
 
 
 async def scan(client, roster):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
     subject, _, _, headers = roster
-    return await client.post(
-        "/attendance/mark-qr",
-        headers=headers,
-        json={
-            "subjectId": str(subject),
-            "date": datetime.now(timezone.utc).isoformat(),
-            "sessionId": "class",
-            "token": "fixture",
-            "latitude": 0,
-            "longitude": 0,
-        },
-    )
+    with (
+        patch(
+            "app.api.routes.attendance.parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="roster-qr-cred"),
+        ),
+        patch("app.api.routes.attendance.verify_auth_response", new_callable=AsyncMock),
+    ):
+        return await client.post(
+            "/attendance/mark-qr",
+            headers=headers,
+            json={
+                "subjectId": str(subject),
+                "date": datetime.now(timezone.utc).isoformat(),
+                "sessionId": "class",
+                "token": "fixture",
+                "latitude": 0,
+                "longitude": 0,
+                "webauthn_credential": {"id": "roster-qr-cred"},
+            },
+        )
 
 
 async def check_totals(client, db, roster, present, total=1):

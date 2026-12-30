@@ -238,11 +238,11 @@ async def test_student_device_binding_enforcement(client: AsyncClient, db):
             or "New device detected" not in response.json().get("detail", "")
         )
 
-    # 6. Verify device was bound
+    # 6. General login/face attendance must NOT bind trusted_device_id
     user = await db.users.find_one({"_id": ObjectId(user_id)})
-    assert user.get("trusted_device_id") == "device-A-12345"
+    assert user.get("trusted_device_id") is None
 
-    # 7. Attempt attendance from Device B (should be blocked)
+    # 7. Face attendance from Device B succeeds without QR device restrictions
     with patch(
         "app.services.ml_client.ml_client.detect_faces", new_callable=AsyncMock
     ) as mock_detect:
@@ -260,9 +260,28 @@ async def test_student_device_binding_enforcement(client: AsyncClient, db):
             },
         )
 
-        # Should return 403 with device binding error
-        assert response.status_code == 403
-        assert "New device detected" in response.json()["detail"]
+        assert (
+            response.status_code != 403
+            or "New device detected" not in response.json().get("detail", "")
+        )
+
+    # 8. QR attendance still requires an active registered attendance device
+    qr_response = await client.post(
+        "/attendance/mark-qr",
+        json={
+            "subjectId": subject_id,
+            "date": datetime.now(timezone.utc).isoformat(),
+            "sessionId": "sess-device-check",
+            "token": "tok-device-check",
+            "latitude": 0.0,
+            "longitude": 0.0,
+        },
+        headers={
+            "Authorization": f"Bearer {token}",
+            "X-Device-ID": "device-A-12345",
+        },
+    )
+    assert qr_response.status_code == 403
 
 
 @pytest.mark.asyncio
@@ -489,7 +508,7 @@ async def test_student_login_device_cooldown(client: AsyncClient, db):
     )
     assert response.status_code == 200
 
-    # 4. Immediately login from Device B (should be blocked for students)
+    # 4. Immediately login from Device B (permitted under #639 login decouple)
     response = await client.post(
         "/auth/login",
         json={
@@ -502,8 +521,5 @@ async def test_student_login_device_cooldown(client: AsyncClient, db):
         },  # Different device
     )
 
-    # Should get cooldown error
-    assert response.status_code == 403
-    # The error message is specifically about device binding required
-    detail = response.json()["detail"]
-    assert detail["message"] == "DEVICE_BINDING_REQUIRED"
+    assert response.status_code == 200
+    assert "token" in response.json()

@@ -1,3 +1,4 @@
+from pymongo.errors import DuplicateKeyError
 import uuid
 from fastapi import APIRouter, HTTPException, BackgroundTasks, Query, Request, Response
 from fastapi.responses import RedirectResponse
@@ -38,6 +39,7 @@ from ...schemas.device_binding import (
     VerifyDeviceBindingOtpResponse,
 )
 from ...core.security import hash_password, verify_password
+from ...services.parent_invitation import consume_parent_invitation
 
 # from ...core.email import send_verification_email
 from ...core.email import BrevoEmailService
@@ -71,11 +73,20 @@ async def register(
     payload: RegisterRequest,
     background_tasks: BackgroundTasks,
 ):
-    # Check existing user
-    existing = await db.users.find_one({"email": payload.email})
+    # Preserve existing registration behaviour for non-parent roles.
+    if payload.role == "parent" and not (
+        payload.invitation_token and payload.invitation_token.strip()
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid, expired, or already-used parent invitation",
+        )
 
-    if existing:
-        raise HTTPException(status_code=400, detail="Email already registered")
+    if payload.role != "parent":
+        existing = await db.users.find_one({"email": payload.email})
+
+        if existing:
+            raise HTTPException(status_code=400, detail="Email already registered")
 
     # Generate random verification link
     verification_token = secrets.token_urlsafe(32)
@@ -101,8 +112,58 @@ async def register(
     }
     # Insert into users collection
     try:
-        result = await db.users.insert_one(user_doc)
+        if payload.role == "parent":
+            # Parent accounts must complete email verification.
+            user_doc["is_verified"] = False
+
+            async with await db.client.start_session() as session:
+
+                async def register_parent(transaction_session):
+                    accepted = await consume_parent_invitation(
+                        db,
+                        payload.invitation_token,
+                        payload.email,
+                        session=transaction_session,
+                    )
+
+                    if not accepted:
+                        raise HTTPException(
+                            status_code=400,
+                            detail=(
+                                "Invalid, expired, or already-used parent invitation"
+                            ),
+                        )
+
+                    existing = await db.users.find_one(
+                        {"email": payload.email},
+                        session=transaction_session,
+                    )
+
+                    if existing:
+                        raise HTTPException(
+                            status_code=400,
+                            detail="Unable to complete parent registration",
+                        )
+
+                    return await db.users.insert_one(
+                        user_doc, session=transaction_session
+                    )
+
+                result = await session.with_transaction(register_parent)
+        else:
+            result = await db.users.insert_one(user_doc)
+
         created_user_id = result.inserted_id
+
+    except HTTPException:
+        raise
+    except DuplicateKeyError as e:
+        if payload.role == "parent":
+            raise HTTPException(
+                status_code=400,
+                detail="Unable to complete parent registration",
+            ) from e
+        raise HTTPException(status_code=500, detail="Failed to create user") from e
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to create user") from e
 
@@ -217,50 +278,9 @@ async def login(request: Request, response: Response, payload: LoginRequest):
     if not user.get("is_verified", False):
         raise HTTPException(status_code=403, detail="Please verify your email first..")
 
-    # 4. DEVICE IDENTIFICATION & GENERATION
-    device_id = request.headers.get("X-Device-ID")
-
-    # If the frontend didn't send a device ID, generate one now.
-    if not device_id:
-        device_id = str(uuid.uuid4())
-        logger.info(f"No device ID provided. Generated new device ID: {device_id}")
-
-    update_trusted_device = False
-
-    # 5. DEVICE BINDING WITH 1-HOUR COOLDOWN CHECK - ONLY FOR STUDENTS
-    if user["role"] == "student":
-        trusted_device_id = user.get("trusted_device_id")
-
-        if not trusted_device_id:
-            # Condition 1: First login ever -> Allow & Bind
-            update_trusted_device = True
-
-        elif trusted_device_id != device_id:
-            # Condition 3: Mismatch! Check the 1-hour cooldown
-            last_logout_time = user.get("last_logout_time")
-
-            if last_logout_time:
-                # Ensure timezone awareness for comparison
-                if last_logout_time.tzinfo is None:
-                    last_logout_time = last_logout_time.replace(tzinfo=timezone.utc)
-
-                time_since_logout = datetime.now(timezone.utc) - last_logout_time
-
-                # If they logged out less than 1 hour ago -> Trigger OTP Modal
-                if time_since_logout < timedelta(hours=1):
-                    # We pass the newly generated/provided device_id in the error detail
-                    # so the frontend knows which device ID to request the OTP for.
-                    raise HTTPException(
-                        status_code=403,
-                        detail={
-                            "message": "DEVICE_BINDING_REQUIRED",
-                            "device_id": device_id,
-                        },
-                    )
-
-            # If we get here: They logged out > 1 hour ago or never logged out.
-            # Bypass OTP and mark the new device to be updated.
-            update_trusted_device = True
+    # 4. General login does not enforce QR-specific device binding.
+    # Students can log in from any permitted device (e.g. laptop or phone).
+    device_id = request.headers.get("X-Device-ID") or str(uuid.uuid4())
 
     # 6. Generate session ID and tokens
     session_id = generate_session_id()
@@ -292,9 +312,6 @@ async def login(request: Request, response: Response, payload: LoginRequest):
         "current_active_session": hash_session_id(session_id),
         "session_created_at": datetime.now(timezone.utc),
     }
-
-    if user["role"] == "student" and update_trusted_device:
-        update_data["trusted_device_id"] = device_id
 
     await db.users.update_one(
         {"_id": user["_id"]},
@@ -821,6 +838,12 @@ async def google_callback(request: Request):
         raise HTTPException(
             status_code=400,
             detail="No account associated with this Google email. Please sign up first.",  # noqa: E501
+        )
+
+    if user.get("role") == "parent" and google_user.get("email_verified") is not True:
+        raise HTTPException(
+            status_code=403,
+            detail="Please verify your Google email first.",
         )
 
     if not user.get("is_verified", False):

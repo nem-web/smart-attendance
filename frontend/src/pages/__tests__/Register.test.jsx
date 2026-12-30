@@ -31,7 +31,7 @@ describe('Register Page', () => {
                 <Register />
             </BrowserRouter>
         );
-        expect(screen.getByRole('heading', { name: /register/i })).toBeInTheDocument();
+        expect(screen.getByRole('heading', { name: /register/i, level: 1 })).toBeInTheDocument();
         // The form fields appear only after role selection
     });
 
