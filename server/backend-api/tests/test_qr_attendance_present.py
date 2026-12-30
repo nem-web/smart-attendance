@@ -50,12 +50,23 @@ async def test_qr_attendance_remains_present_when_proxy_suspected():
         sessionId="sess-1",
         latitude=28.7,
         longitude=77.3,
+        webauthn_credential={"id": "cred-1"},
     )
     user = {"id": str(student_oid), "role": "student"}
-    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))
 
     with (
         patch("app.api.routes.attendance.db", db),
+        patch(
+            "app.api.routes.attendance.parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="cred-1"),
+        ),
+        patch(
+            "app.services.attendance_device_service.is_registry_active",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch("app.api.routes.attendance.verify_auth_response", new_callable=AsyncMock),
         patch(
             "app.api.routes.attendance.record_marks", new_callable=AsyncMock
         ) as mock_record,
@@ -92,12 +103,23 @@ async def test_qr_attendance_present_when_unflagged():
         sessionId="sess-2",
         latitude=28.6,
         longitude=77.2,
+        webauthn_credential={"id": "cred-2"},
     )
     user = {"id": str(student_oid), "role": "student"}
-    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))
 
     with (
         patch("app.api.routes.attendance.db", db),
+        patch(
+            "app.api.routes.attendance.parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="cred-2"),
+        ),
+        patch(
+            "app.services.attendance_device_service.is_registry_active",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch("app.api.routes.attendance.verify_auth_response", new_callable=AsyncMock),
         patch(
             "app.api.routes.attendance.record_marks", new_callable=AsyncMock
         ) as mock_record,
