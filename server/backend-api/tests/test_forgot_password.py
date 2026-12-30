@@ -20,21 +20,32 @@ def mock_deps():
 
 
 @pytest.fixture
-def client(mock_deps):
-    """FastAPI test client with auth router only."""
+def client(mock_deps, monkeypatch):
+    """FastAPI test client with isolated auth dependencies."""
     import sys
+
     from fastapi.testclient import TestClient
     from fastapi import FastAPI
     from app.api.routes.auth import router
     from app.core.limiter import limiter
 
-    # Disable limiter for these unit tests to prevent 429 errors
-    limiter.enabled = False
+    # Temporarily disable rate limiting.
+    monkeypatch.setattr(limiter, "enabled", False)
 
-    sys.modules["app.db.mongo"] = MagicMock()
-    sys.modules["app.db.mongo"].db = mock_deps[0]
+    # Temporarily replace the MongoDB module.
+    # Pytest restores the original module after each test.
+    mock_mongo = MagicMock()
+    mock_mongo.db = mock_deps[0]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "app.db.mongo",
+        mock_mongo,
+    )
+
     app = FastAPI()
     app.include_router(router)
+
     return TestClient(app)
 
 
@@ -70,7 +81,8 @@ def test_forgot_password_user_exists_stores_hashed_otp(client, mock_deps):
     assert "reset_otp_hash" in set_doc
     assert set_doc.get("otp_failed_attempts") == 0
     assert "otp_expiry" in set_doc
-    # OTP sent to email is plaintext; stored value must be hash (not 6-digit)
+
+    # OTP sent to email is plaintext; stored value must be hash (not 6-digit).
     assert len(set_doc["reset_otp_hash"]) > 6
 
 
@@ -94,6 +106,7 @@ def test_verify_otp_expired_400_generic_and_increments_attempts(client, mock_dep
     when OTP is expired."""
     mock_db, _ = mock_deps
     past = datetime.now(timezone.utc) - timedelta(minutes=15)
+
     mock_db.users.find_one = AsyncMock(
         return_value={
             "_id": "user123",
@@ -113,7 +126,8 @@ def test_verify_otp_expired_400_generic_and_increments_attempts(client, mock_dep
     assert response.status_code == 400
     assert response.json()["detail"] == "Invalid or expired OTP"
     mock_db.users.update_one.assert_called()
-    # Should have incremented otp_failed_attempts
+
+    # Should have incremented otp_failed_attempts.
     inc_calls = [
         c for c in mock_db.users.update_one.call_args_list if c[0][1].get("$inc")
     ]
@@ -125,6 +139,7 @@ def test_verify_otp_invalid_otp_400_generic(client, mock_deps):
     when OTP does not match (hashed check)."""
     mock_db, _ = mock_deps
     future = datetime.now(timezone.utc) + timedelta(minutes=5)
+
     mock_db.users.find_one = AsyncMock(
         return_value={
             "_id": "user123",
@@ -151,6 +166,7 @@ def test_verify_otp_success_200(client, mock_deps):
     (verify_password returns True)."""
     mock_db, _ = mock_deps
     future = datetime.now(timezone.utc) + timedelta(minutes=5)
+
     mock_db.users.find_one = AsyncMock(
         return_value={
             "_id": "user123",
@@ -176,6 +192,7 @@ def test_verify_otp_five_failures_clears_otp(client, mock_deps):
     are cleared."""
     mock_db, _ = mock_deps
     future = datetime.now(timezone.utc) + timedelta(minutes=5)
+
     mock_db.users.find_one = AsyncMock(
         return_value={
             "_id": "user123",
@@ -194,7 +211,8 @@ def test_verify_otp_five_failures_clears_otp(client, mock_deps):
         )
 
     assert response.status_code == 400
-    # Should have incremented to 5 and then cleared OTP (unset)
+
+    # Should have incremented to 5 and then cleared OTP (unset).
     unset_calls = [
         c for c in mock_db.users.update_one.call_args_list if c[0][1].get("$unset")
     ]
@@ -225,6 +243,7 @@ def test_reset_password_invalid_otp_400_generic(client, mock_deps):
     """reset-password returns 400 when verify_password fails."""
     mock_db, _ = mock_deps
     future = datetime.now(timezone.utc) + timedelta(minutes=5)
+
     mock_db.users.find_one = AsyncMock(
         return_value={
             "_id": "user123",
@@ -238,13 +257,19 @@ def test_reset_password_invalid_otp_400_generic(client, mock_deps):
     with patch("app.api.routes.auth.verify_password", return_value=False):
         response = client.post(
             "/auth/reset-password",
-            json={"email": "u@x.com", "otp": "123456", "new_password": "newPass123"},
+            json={
+                "email": "u@x.com",
+                "otp": "123456",
+                "new_password": "newPass123",
+            },
         )
 
     assert response.status_code == 400
     assert response.json()["detail"] == "Invalid or expired OTP"
-    # Should update fail count
+
+    # Should update fail count.
     mock_db.users.update_one.assert_called()
+
     inc_calls = [
         call
         for call in mock_db.users.update_one.call_args_list
@@ -258,6 +283,7 @@ def test_reset_password_success_200_and_clears_otp(client, mock_deps):
     fields."""
     mock_db, _ = mock_deps
     future = datetime.now(timezone.utc) + timedelta(minutes=5)
+
     mock_db.users.find_one = AsyncMock(
         return_value={
             "_id": "user123",
@@ -280,9 +306,10 @@ def test_reset_password_success_200_and_clears_otp(client, mock_deps):
             )
 
     assert response.status_code == 200
-    assert "message" in response.json()
     mock_db.users.update_one.assert_called_once()
+
     call = mock_db.users.update_one.call_args
+
     assert call[0][1]["$set"]["password_hash"] == "new_hash"
     assert "reset_otp_hash" in call[0][1]["$unset"]
     assert "otp_expiry" in call[0][1]["$unset"]

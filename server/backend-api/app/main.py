@@ -28,6 +28,7 @@ from app.api.routes.reports import router as reports_router
 from app.api.routes.calendar_import import router as calendar_import_router
 from app.api.routes.schedule import router as schedule_router
 from app.api.routes.teacher_settings import router as teacher_settings_router
+from app.api.routes.parent_relationships import router as parent_relationships_router
 
 # Config
 from .core.config import APP_NAME, ORIGINS
@@ -217,8 +218,10 @@ def create_app() -> FastAPI:
     app.include_router(exams_router, prefix="/api")
     app.include_router(health_router)
     app.include_router(contributors_router, prefix="/api")
+
     # The Vite and Vercel proxies strip /api before forwarding.
     app.include_router(contributors_router, include_in_schema=False)
+
     app.include_router(holidays_router, prefix="/api")
     app.include_router(notifications_router, prefix="/api")
     app.include_router(qr_router, prefix="/api")
@@ -227,6 +230,7 @@ def create_app() -> FastAPI:
     app.include_router(calendar_import_router, prefix="/api")
     app.include_router(schedule_router, prefix="/api")
     app.include_router(teacher_settings_router, prefix="/api")
+    app.include_router(parent_relationships_router, prefix="/api")
 
     # Optional health check
     @app.get("/")
