@@ -1,4 +1,4 @@
-# Secure Parent–Student Relationships
+﻿# Secure Parentâ€“Student Relationships
 
 ## Overview
 
@@ -84,7 +84,7 @@ Key fields:
 
 Invitation tokens are generated securely and stored as SHA-256 hashes rather than plaintext.
 
-The default invitation lifetime is 24 hours, with an allowed range of 1–168 hours.
+The default invitation lifetime is 24 hours, with an allowed range of 1â€“168 hours.
 
 ### parent_relationships
 
@@ -282,10 +282,10 @@ Existing forgot-password and resend-verification test fixtures were also correct
 
 | Check                                   | Result     |
 | --------------------------------------- | ---------- |
-| Backend regression suite                | 419 passed |
+| Backend regression suite                | 438 passed |
 | Failed tests in final run               | 0          |
 | Skipped tests                           | 2          |
-| Overall coverage                        | 64.87%     |
+| Overall coverage                        | 66.25%     |
 | Required coverage                       | 28%        |
 | Parent relationship service coverage    | 96%        |
 | Relationship lifecycle service coverage | 83%        |
@@ -317,8 +317,8 @@ Integration tests must use an isolated test database because fixtures drop and r
 
 ## 10. Related Issues
 
-- #650 — Parent account onboarding and invitation foundation.
-- #651 — Secure parent-to-student relationship management.
-- #652 — Future parent-facing functionality consuming verified relationships.
+- #650 â€” Parent account onboarding and invitation foundation.
+- #651 â€” Secure parent-to-student relationship management.
+- #652 â€” Future parent-facing functionality consuming verified relationships.
 
 This implementation establishes the authorization and relationship foundation without exposing student attendance data through the existing parent dashboard.
