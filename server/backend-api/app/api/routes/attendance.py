@@ -997,13 +997,15 @@ async def confirm_attendance(
 
     marks = {**dict.fromkeys(present_set, True), **dict.fromkeys(absent_set, False)}
     if marks:
+        record_kwargs = {"teacher": teacher_id}
+        if payload.preserve_existing_present:
+            record_kwargs["preserve_existing_present"] = True
         await record_marks(
             db,
             subject_oid,
             date_str,
             marks,
-            teacher=teacher_id,
-            preserve_existing_present=payload.preserve_existing_present,
+            **record_kwargs,
         )
     return {
         "ok": True,
