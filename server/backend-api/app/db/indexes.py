@@ -81,3 +81,67 @@ async def create_indexes(db: AsyncIOMotorDatabase):
         logger.info("All database indexes created successfully.")
     except Exception as e:
         logger.error(f"Error creating database indexes: {e}")
+
+
+async def ensure_parent_relationship_indexes(
+    db: AsyncIOMotorDatabase,
+):
+    """Enforce security invariants for guardian relationships."""
+
+    await db.institution_memberships.create_index(
+        [("user_id", ASCENDING)],
+        unique=True,
+        name="unique_institution_membership",
+    )
+
+    await db.institution_memberships.create_index(
+        [("institution_id", ASCENDING), ("active", ASCENDING)],
+        name="institution_active_members",
+    )
+
+    await db.guardian_invitations.create_index(
+        [("token_hash", ASCENDING)],
+        unique=True,
+        name="unique_guardian_invitation_token",
+    )
+
+    await db.guardian_invitations.create_index(
+        [
+            ("student_id", ASCENDING),
+            ("recipient_email", ASCENDING),
+        ],
+        name="guardian_invitation_recipient",
+    )
+
+    await db.parent_relationships.create_index(
+        [
+            ("parent_id", ASCENDING),
+            ("student_id", ASCENDING),
+        ],
+        unique=True,
+        name="unique_parent_student_relationship",
+    )
+
+    await db.parent_relationships.create_index(
+        [("parent_id", ASCENDING), ("status", ASCENDING)],
+        name="parent_relationship_status",
+    )
+
+    await db.parent_relationships.create_index(
+        [
+            ("institution_id", ASCENDING),
+            ("student_id", ASCENDING),
+            ("status", ASCENDING),
+        ],
+        name="institution_student_relationships",
+    )
+
+    await db.relationship_audit.create_index(
+        [
+            ("relationship_id", ASCENDING),
+            ("created_at", ASCENDING),
+        ],
+        name="relationship_audit_history",
+    )
+
+    logger.info("Created indexes for parent relationships.")
