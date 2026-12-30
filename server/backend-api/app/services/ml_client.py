@@ -7,6 +7,7 @@ from app.core.config import (
     ML_SERVICE_TIMEOUT,
     ML_SERVICE_URL,
 )
+from app.middleware.correlation import get_security_correlation_id
 
 
 class MLClient:
@@ -56,8 +57,16 @@ class MLClient:
         self._ensure_ml_api_key_configured()
 
         try:
+            headers: Dict[str, str] = {}
+            corr_id = get_security_correlation_id()
+            if isinstance(corr_id, str) and corr_id:
+                headers["X-Correlation-ID"] = corr_id
+
             response = await self.client.request(
-                method=method, url=endpoint, json=json_data
+                method=method,
+                url=endpoint,
+                json=json_data,
+                headers=headers or None,
             )
             response.raise_for_status()
             return response.json()

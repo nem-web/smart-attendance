@@ -1,0 +1,429 @@
+"""Unit tests for Stage 2.3.1 WebAuthn & attendance-device security-event bridge."""
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from bson import ObjectId
+import mongomock
+import pytest
+from pymongo.errors import DuplicateKeyError, PyMongoError
+from structlog.testing import capture_logs
+
+from app.db.indexes import reset_security_event_indexes_ready
+from app.schemas.attendance_security_event import (
+    SecurityEventCategory,
+    SecurityEventOutcome,
+    SecurityEventType,
+    SecurityReasonCode,
+)
+from app.services.attendance_device_service import (
+    AUDIT,
+    REGISTRY,
+    AttendanceDeviceConflict,
+    credential_id_hash,
+    emit_device_auth_rejection_event,
+    enroll_or_replace,
+    get_status,
+    hmac_digest,
+    reconcile_pending_device_security_events,
+    revoke_active,
+)
+from app.services.security_audit import SECURITY_EVENTS_COLLECTION
+
+_TEST_IDEMPOTENCY_KEY = "device-test-stable-idem-hmac-key-32bytes!"
+_TEST_HMAC_KEY = "device-test-pseudonym-hmac-key-32bytes!!"
+
+
+@pytest.fixture(autouse=True)
+def _hmac_env_and_readiness(monkeypatch):
+    reset_security_event_indexes_ready()
+    monkeypatch.setenv("SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY", _TEST_IDEMPOTENCY_KEY)
+    monkeypatch.setenv("SECURITY_AUDIT_HMAC_KEY", _TEST_HMAC_KEY)
+    monkeypatch.setenv("SECURITY_AUDIT_HMAC_KEY_VERSION", "v1")
+    monkeypatch.delenv("SECURITY_AUDIT_HMAC_PREVIOUS_KEYS", raising=False)
+    yield
+    reset_security_event_indexes_ready()
+
+
+class _Cursor:
+    def __init__(self, docs):
+        self._docs = iter(docs)
+
+    def sort(self, key, direction):
+        self._docs = iter(
+            sorted(self._docs, key=lambda d: d.get(key), reverse=direction < 0)
+        )
+        return self
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        try:
+            return next(self._docs)
+        except StopIteration:
+            raise StopAsyncIteration
+
+
+class _Collection:
+    def __init__(self, collection):
+        self._collection = collection
+
+    async def index_information(self):
+        return self._collection.index_information()
+
+    async def find_one(self, filter=None):
+        return self._collection.find_one(filter or {})
+
+    async def insert_one(self, doc):
+        await asyncio.sleep(0)
+        try:
+            return self._collection.insert_one(doc)
+        except DuplicateKeyError as exc:
+            if (
+                self._collection.name == SECURITY_EVENTS_COLLECTION
+                and "idempotency_fingerprint" in doc
+                and self._collection.find_one(
+                    {
+                        "source": doc.get("source"),
+                        "idempotency_fingerprint": doc.get("idempotency_fingerprint"),
+                    }
+                )
+                is not None
+            ):
+                raise DuplicateKeyError(
+                    str(exc),
+                    details={
+                        "keyPattern": {
+                            "source": 1,
+                            "idempotency_fingerprint": 1,
+                        }
+                    },
+                ) from exc
+            raise
+
+    async def update_one(self, filter, update):
+        return self._collection.update_one(filter, update)
+
+    async def delete_one(self, filter):
+        return self._collection.delete_one(filter)
+
+    async def find_one_and_update(self, filter, update, return_document=None):
+        return self._collection.find_one_and_update(
+            filter, update, return_document=return_document
+        )
+
+    def find(self, filter=None):
+        return _Cursor(list(self._collection.find(filter or {})))
+
+
+class _Db:
+    def __init__(self):
+        self._db = mongomock.MongoClient().db
+        registry = self._db[REGISTRY]
+        registry.create_index("credential_id_hash", unique=True)
+        registry.create_index(
+            "user_id",
+            unique=True,
+            partialFilterExpression={"status": "active"},
+            name="one_active_attendance_device_per_user",
+        )
+        registry.create_index(
+            "user_id",
+            unique=True,
+            partialFilterExpression={"status": "pending"},
+            name="one_pending_attendance_device_per_user",
+        )
+        sec = self._db[SECURITY_EVENTS_COLLECTION]
+        sec.create_index("event_id", unique=True, name="idx_sec_event_id_unique")
+        sec.create_index(
+            [("source", 1), ("idempotency_fingerprint", 1)],
+            unique=True,
+            partialFilterExpression={"idempotency_fingerprint": {"$type": "string"}},
+            name="idx_sec_source_idempotency_unique",
+        )
+
+    def __getitem__(self, name):
+        return _Collection(self._db[name])
+
+    def __getattr__(self, name):
+        return _Collection(self._db[name])
+
+
+def _user(db, **extra):
+    doc = {"_id": ObjectId(), "role": "student", "is_verified": True, **extra}
+    db._db.users.insert_one(doc)
+    return doc
+
+
+def _verification(credential_id=b"raw-credential-secret-bytes"):
+    return SimpleNamespace(
+        credential_id=credential_id,
+        credential_public_key=b"raw-public-key-secret",
+        sign_count=0,
+    )
+
+
+@pytest.mark.asyncio
+async def test_enrollment_emits_device_registered_with_genuine_hmac_and_no_leak():
+    db = _Db()
+    user = _user(db)
+
+    with capture_logs() as logs:
+        status = await enroll_or_replace(db, user, _verification())
+
+    assert status["has_active_device"] is True
+    events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["event_type"] == SecurityEventType.DEVICE_REGISTERED.value
+    assert ev["category"] == SecurityEventCategory.LIFECYCLE.value
+    assert ev["outcome_status"] == SecurityEventOutcome.SUCCEEDED.value
+    assert ev["reason_code"] == SecurityReasonCode.DEVICE_ENROLLED.value
+    assert ev["actor_id"] == str(user["_id"])
+    assert ev["student_id"] == str(user["_id"])
+
+    raw_sha256 = credential_id_hash(b"raw-credential-secret-bytes")
+    expected_hmac = hmac_digest(raw_sha256, purpose="device_credential")
+    assert ev["metadata"]["credential_id_hmac"] == expected_hmac
+    assert ev["metadata"]["credential_id_hmac"] != raw_sha256
+    assert ev["metadata"]["verification_method"] == "webauthn"
+
+    # No raw credential, public key, or HMAC secrets in DB or logs.
+    assert "raw-credential-secret-bytes" not in str(ev)
+    assert "raw-public-key-secret" not in str(ev)
+    assert _TEST_HMAC_KEY not in str(ev)
+    assert _TEST_IDEMPOTENCY_KEY not in str(ev)
+    assert "raw-credential-secret-bytes" not in str(logs)
+    assert _TEST_HMAC_KEY not in str(logs)
+    assert _TEST_IDEMPOTENCY_KEY not in str(logs)
+
+
+@pytest.mark.asyncio
+async def test_replacement_emits_revoked_and_replaced_with_previous_hmac():
+    db = _Db()
+    user = _user(db)
+    await enroll_or_replace(db, user, _verification(b"old-cred"))
+    await enroll_or_replace(
+        db, user, _verification(b"new-cred"), recovery_verified=True
+    )
+
+    events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    types = [e["event_type"] for e in events]
+    assert types == [
+        SecurityEventType.DEVICE_REGISTERED.value,
+        SecurityEventType.DEVICE_REVOKED.value,
+        SecurityEventType.DEVICE_REPLACED.value,
+    ]
+    replaced = events[2]
+    old_hmac = hmac_digest(credential_id_hash(b"old-cred"), purpose="device_credential")
+    new_hmac = hmac_digest(credential_id_hash(b"new-cred"), purpose="device_credential")
+    assert replaced["metadata"]["credential_id_hmac"] == new_hmac
+    assert replaced["metadata"]["previous_credential_id_hmac"] == old_hmac
+
+
+@pytest.mark.asyncio
+async def test_revocation_emits_device_revoked_and_preserves_legacy_audit():
+    db = _Db()
+    user = _user(db)
+    await enroll_or_replace(db, user, _verification(b"cred-revoke"))
+    status = await revoke_active(db, user, recovery_verified=True)
+
+    assert status["has_active_device"] is False
+    assert any(item["event"] == "revoked" for item in status["history"])
+    events = list(
+        db._db[SECURITY_EVENTS_COLLECTION].find(
+            {"event_type": SecurityEventType.DEVICE_REVOKED.value}
+        )
+    )
+    assert len(events) == 1
+    assert events[0]["reason_code"] == SecurityReasonCode.DEVICE_REVOKED.value
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_and_unregistered_device_attempts_emit_events():
+    db = _Db()
+    owner = _user(db)
+    attacker = _user(db)
+    await enroll_or_replace(db, owner, _verification(b"owner-cred"))
+
+    # 1. Cross-account enrollment attempt raises conflict and emits unauthorized event.
+    with pytest.raises(AttendanceDeviceConflict):
+        await enroll_or_replace(
+            db, attacker, _verification(b"owner-cred"), recovery_verified=True
+        )
+
+    unauth_events = list(
+        db._db[SECURITY_EVENTS_COLLECTION].find(
+            {"event_type": SecurityEventType.DEVICE_UNAUTHORIZED_ATTEMPT.value}
+        )
+    )
+    assert len(unauth_events) == 1
+    assert unauth_events[0]["reason_code"] == SecurityReasonCode.DEVICE_MISMATCH.value
+    assert unauth_events[0]["actor_id"] == str(attacker["_id"])
+
+    # 2. Unregistered student auth attempt emits device.unregistered_attempt.
+    await emit_device_auth_rejection_event(db, attacker["_id"], None)
+    unreg_events = list(
+        db._db[SECURITY_EVENTS_COLLECTION].find(
+            {"event_type": SecurityEventType.DEVICE_UNREGISTERED_ATTEMPT.value}
+        )
+    )
+    assert len(unreg_events) == 1
+    assert (
+        unreg_events[0]["reason_code"] == SecurityReasonCode.DEVICE_UNREGISTERED.value
+    )
+
+
+@pytest.mark.asyncio
+async def test_revocation_succeeds_when_security_event_insert_fails_and_reconciles_idempotently():
+    db = _Db()
+    user = _user(db)
+    await enroll_or_replace(db, user, _verification(b"compromised-cred"))
+
+    # Simulate security-audit DB outage during revocation.
+    with (
+        patch(
+            "app.services.attendance_device_service.append_security_event",
+            new=AsyncMock(side_effect=PyMongoError("audit db down")),
+        ),
+        capture_logs() as logs,
+    ):
+        status = await revoke_active(db, user, recovery_verified=True)
+
+    assert status["has_active_device"] is False
+    cred_doc = db._db[REGISTRY].find_one(
+        {"credential_id_hash": credential_id_hash(b"compromised-cred")}
+    )
+    assert cred_doc["status"] == "revoked"
+    legacy_revoked = db._db[AUDIT].find_one({"event": "revoked"})
+    assert legacy_revoked["security_event_synced"] is False
+    assert legacy_revoked["security_event_sync_failed"] is True
+    assert any(
+        entry.get("event") == "device_security_audit_bridge_failed" for entry in logs
+    )
+
+    # Reconcile pending legacy audit records -> persists missing security event.
+    rec_1 = await reconcile_pending_device_security_events(db)
+    assert rec_1 == {"processed": 1, "synced": 1, "failed": 0}
+
+    revoked_sec = list(
+        db._db[SECURITY_EVENTS_COLLECTION].find(
+            {"event_type": SecurityEventType.DEVICE_REVOKED.value}
+        )
+    )
+    assert len(revoked_sec) == 1
+    first_event_id = revoked_sec[0]["event_id"]
+
+    # Repeated reconciliation / replay of the same legacy audit record does not duplicate.
+    db._db[AUDIT].update_one(
+        {"_id": legacy_revoked["_id"]}, {"$set": {"security_event_synced": False}}
+    )
+    rec_2 = await reconcile_pending_device_security_events(db)
+    assert rec_2 == {"processed": 1, "synced": 1, "failed": 0}
+    revoked_sec_after = list(
+        db._db[SECURITY_EVENTS_COLLECTION].find(
+            {"event_type": SecurityEventType.DEVICE_REVOKED.value}
+        )
+    )
+    assert len(revoked_sec_after) == 1
+    assert revoked_sec_after[0]["event_id"] == first_event_id
+
+    # Legacy get_status compatibility remains intact.
+    refreshed_status = await get_status(db, user["_id"])
+    assert refreshed_status["has_active_device"] is False
+    assert any(h["event"] == "revoked" for h in refreshed_status["history"])
+
+
+@pytest.mark.asyncio
+async def test_sync_marker_update_failure_does_not_duplicate_on_reconciliation_retry():
+    db = _Db()
+    user = _user(db)
+
+    orig_getitem = _Db.__getitem__
+
+    class _FailingAuditUpdateCol(_Collection):
+        async def update_one(self, filter, update):
+            raise PyMongoError("legacy sync marker update failed")
+
+    def _patched_getitem(self, name):
+        col = orig_getitem(self, name)
+        if name == AUDIT:
+            return _FailingAuditUpdateCol(col._collection)
+        return col
+
+    with patch.object(_Db, "__getitem__", new=_patched_getitem):
+        status = await enroll_or_replace(db, user, _verification(b"sync-fail-cred"))
+
+    assert status["has_active_device"] is True
+    events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(events) == 1
+    first_event_id = events[0]["event_id"]
+
+    legacy = db._db[AUDIT].find_one({"event": "enrolled"})
+    assert legacy.get("security_event_synced") is not True
+
+    # Retry reconciliation: must NOT duplicate, and must mark legacy record synced.
+    rec = await reconcile_pending_device_security_events(db)
+    assert rec == {"processed": 1, "synced": 1, "failed": 0}
+
+    events_after = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(events_after) == 1
+    assert events_after[0]["event_id"] == first_event_id
+
+    legacy_after = db._db[AUDIT].find_one({"_id": legacy["_id"]})
+    assert legacy_after["security_event_synced"] is True
+    assert legacy_after["security_event_id"] == first_event_id
+
+
+@pytest.mark.asyncio
+async def test_replacement_event_reconciliation_recovers_both_revoked_and_replaced_idempotently():
+    db = _Db()
+    user = _user(db)
+    await enroll_or_replace(db, user, _verification(b"old-replace-cred"))
+
+    # Simulate security-audit store outage during replacement.
+    with patch(
+        "app.services.attendance_device_service.append_security_event",
+        new=AsyncMock(side_effect=PyMongoError("audit store unavailable")),
+    ):
+        status = await enroll_or_replace(
+            db, user, _verification(b"new-replace-cred"), recovery_verified=True
+        )
+
+    assert status["has_active_device"] is True
+    assert (
+        db._db[SECURITY_EVENTS_COLLECTION].count_documents({}) == 1
+    )  # only initial enroll
+
+    # Reconcile pending legacy audit records -> recovers both revoked and replaced.
+    rec_1 = await reconcile_pending_device_security_events(db)
+    assert rec_1 == {"processed": 2, "synced": 2, "failed": 0}
+
+    all_events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(all_events) == 3
+    by_type = {e["event_type"]: e for e in all_events}
+    assert SecurityEventType.DEVICE_REVOKED.value in by_type
+    assert SecurityEventType.DEVICE_REPLACED.value in by_type
+
+    old_hmac = hmac_digest(
+        credential_id_hash(b"old-replace-cred"), purpose="device_credential"
+    )
+    new_hmac = hmac_digest(
+        credential_id_hash(b"new-replace-cred"), purpose="device_credential"
+    )
+    replaced = by_type[SecurityEventType.DEVICE_REPLACED.value]
+    assert replaced["metadata"]["credential_id_hmac"] == new_hmac
+    assert replaced["metadata"]["previous_credential_id_hmac"] == old_hmac
+
+    # Re-running reconciliation on forced unsynced markers must remain idempotent.
+    db._db[AUDIT].update_many(
+        {"event": {"$in": ["revoked", "replaced"]}},
+        {"$set": {"security_event_synced": False}},
+    )
+    rec_limited = await reconcile_pending_device_security_events(db, limit=1)
+    assert rec_limited == {"processed": 1, "synced": 1, "failed": 0}
+    rec_2 = await reconcile_pending_device_security_events(db, limit=10)
+    assert rec_2 == {"processed": 1, "synced": 1, "failed": 0}
+    assert db._db[SECURITY_EVENTS_COLLECTION].count_documents({}) == 3

@@ -1,9 +1,65 @@
 import logging
+from weakref import WeakSet
 
 from motor.motor_asyncio import AsyncIOMotorDatabase
-from pymongo import ASCENDING
+from pymongo import ASCENDING, DESCENDING
 
 logger = logging.getLogger("app.db.indexes")
+
+_READY_SECURITY_EVENT_DBS: WeakSet = WeakSet()
+
+
+def is_security_event_indexes_ready(db: AsyncIOMotorDatabase) -> bool:
+    """Return True only if security-event unique indexes were verified on `db`."""
+    return db in _READY_SECURITY_EVENT_DBS
+
+
+def mark_security_event_indexes_unready(db: AsyncIOMotorDatabase) -> None:
+    """Mark `db` as not verified ready for security-event persistence."""
+    _READY_SECURITY_EVENT_DBS.discard(db)
+
+
+def reset_security_event_indexes_ready() -> None:
+    """Clear cached index readiness state (intended for test isolation)."""
+    _READY_SECURITY_EVENT_DBS.clear()
+
+
+async def verify_security_event_indexes(db: AsyncIOMotorDatabase) -> bool:
+    """Verify required unique security-event indexes exist with expected specs."""
+    indexes = await db.attendance_security_events.index_information()
+    if not isinstance(indexes, dict):
+        mark_security_event_indexes_unready(db)
+        raise RuntimeError("Invalid index_information() result for security events")
+
+    event_id_idx = indexes.get("idx_sec_event_id_unique")
+    if not isinstance(event_id_idx, dict):
+        mark_security_event_indexes_unready(db)
+        raise RuntimeError("Missing required unique index idx_sec_event_id_unique")
+    event_id_key = [tuple(item) for item in event_id_idx.get("key", [])]
+    if event_id_key != [("event_id", 1)] or event_id_idx.get("unique") is not True:
+        mark_security_event_indexes_unready(db)
+        raise RuntimeError("Invalid specification for idx_sec_event_id_unique")
+
+    idem_idx = indexes.get("idx_sec_source_idempotency_unique")
+    if not isinstance(idem_idx, dict):
+        mark_security_event_indexes_unready(db)
+        raise RuntimeError(
+            "Missing required unique index idx_sec_source_idempotency_unique"
+        )
+    idem_key = [tuple(item) for item in idem_idx.get("key", [])]
+    if (
+        idem_key != [("source", 1), ("idempotency_fingerprint", 1)]
+        or idem_idx.get("unique") is not True
+        or idem_idx.get("partialFilterExpression")
+        != {"idempotency_fingerprint": {"$type": "string"}}
+    ):
+        mark_security_event_indexes_unready(db)
+        raise RuntimeError(
+            "Invalid specification for idx_sec_source_idempotency_unique"
+        )
+
+    _READY_SECURITY_EVENT_DBS.add(db)
+    return True
 
 
 async def _create_attendance_device_indexes(db: AsyncIOMotorDatabase):
@@ -34,14 +90,60 @@ async def _create_attendance_device_indexes(db: AsyncIOMotorDatabase):
     logger.info("Created indexes for attendance-device collections.")
 
 
+async def _create_security_event_indexes(db: AsyncIOMotorDatabase):
+    """Create security-critical indexes for append-oriented attendance security events.
+
+    Failures propagate loudly so duplicate event_id or idempotency_fingerprint
+    races cannot go undetected at startup. No TTL index is created.
+    """
+    mark_security_event_indexes_unready(db)
+    await db.attendance_security_events.create_index(
+        [("event_id", ASCENDING)],
+        unique=True,
+        name="idx_sec_event_id_unique",
+    )
+    await db.attendance_security_events.create_index(
+        [("source", ASCENDING), ("idempotency_fingerprint", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"idempotency_fingerprint": {"$type": "string"}},
+        name="idx_sec_source_idempotency_unique",
+    )
+    await db.attendance_security_events.create_index(
+        [("recorded_at", DESCENDING)],
+        name="idx_sec_recorded_at",
+    )
+    await db.attendance_security_events.create_index(
+        [("event_type", ASCENDING), ("occurred_at", DESCENDING)],
+        name="idx_sec_type_occurred",
+    )
+    await db.attendance_security_events.create_index(
+        [("student_id", ASCENDING), ("occurred_at", DESCENDING)],
+        name="idx_sec_student_occurred",
+    )
+    await db.attendance_security_events.create_index(
+        [("actor_id", ASCENDING), ("occurred_at", DESCENDING)],
+        name="idx_sec_actor_occurred",
+    )
+    await db.attendance_security_events.create_index(
+        [("attendance_session_id", ASCENDING), ("occurred_at", DESCENDING)],
+        name="idx_sec_att_session_occurred",
+    )
+    await db.attendance_security_events.create_index(
+        [("correlation_id", ASCENDING)],
+        name="idx_sec_correlation_id",
+    )
+    await verify_security_event_indexes(db)
+
+
 async def create_indexes(db: AsyncIOMotorDatabase):
     """
     Creates necessary indexes for MongoDB collections to improve query performance.
     Arguments:
         db: The MongoDB database instance (AsyncIOMotorDatabase).
     """
-    # Security-critical exclusivity indexes first; propagate failures.
+    # Security-critical exclusivity and audit indexes first; propagate failures.
     await _create_attendance_device_indexes(db)
+    await _create_security_event_indexes(db)
     try:
         # Users Collection
         await db.users.create_index([("email", ASCENDING)], unique=True)

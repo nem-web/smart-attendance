@@ -7,19 +7,27 @@ from starlette.middleware.base import BaseHTTPMiddleware
 logger = structlog.get_logger()
 
 
+def get_security_correlation_id() -> str | None:
+    """Return the server-generated security correlation ID from context."""
+    val = structlog.contextvars.get_contextvars().get("security_correlation_id")
+    return val if isinstance(val, str) and val else None
+
+
 class CorrelationIdMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request, call_next):
-        # 1. Correlation ID
-        correlation_id = request.headers.get("X-Correlation-ID")
-        if not correlation_id:
-            correlation_id = str(uuid.uuid4())
+        # 1. Server-owned security correlation ID (never overridable by client headers)
+        security_correlation_id = str(uuid.uuid4())
+        inbound_correlation_id = request.headers.get("X-Correlation-ID")
+        correlation_id = inbound_correlation_id or security_correlation_id
 
         request.state.correlation_id = correlation_id
+        request.state.security_correlation_id = security_correlation_id
 
         # 2. Bind initial context
         structlog.contextvars.clear_contextvars()
         structlog.contextvars.bind_contextvars(
             correlation_id=correlation_id,
+            security_correlation_id=security_correlation_id,
             path=request.url.path,
             method=request.method,
         )
