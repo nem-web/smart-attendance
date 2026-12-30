@@ -60,6 +60,7 @@ async def record_marks(
     method="confirm",
     qr_receipt=None,
     scan_audit=None,
+    preserve_existing_present: bool = False,
 ):
     """Only an authorized confirmation can change an existing mark."""
     if not marks:
@@ -108,6 +109,8 @@ async def record_marks(
             att = entry.get("attendance", {})
             old = by_user.get(student)
             previous = old["present"] if old else previous_mark(entry, day)
+            if preserve_existing_present and not present and previous is True:
+                continue
             if previous is not None and teacher is None:
                 if method == "socket":
                     continue
