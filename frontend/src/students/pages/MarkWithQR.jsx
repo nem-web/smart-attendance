@@ -23,7 +23,6 @@ export default function MarkWithQR() {
     const [errorMsg, setErrorMsg] = useState("");
     const [showDeviceBindingModal, setShowDeviceBindingModal] = useState(false);
     const [userEmail, setUserEmail] = useState("");
-    const [pendingAttendanceData, setPendingAttendanceData] = useState(null);
 
     // Device binding state validity: 5 minutes in milliseconds
     const DEVICE_BINDING_STATE_VALIDITY_MS = 5 * 60 * 1000;
@@ -97,18 +96,9 @@ export default function MarkWithQR() {
         // Stop scanning immediately
         setShowScanner(false);
         
-        let qrData;
-        try {
-            qrData = JSON.parse(decodedText);
-            // Basic validation of QR structure
-            if (!qrData.subjectId || !qrData.date || !qrData.sessionId || !qrData.token) {
-                 setStatus("error");
-                 setErrorMsg("Invalid QR code format.");
-                 return;
-            }
-        } catch {
+        if (!decodedText) {
             setStatus("error");
-            setErrorMsg("Failed to parse QR code.");
+            setErrorMsg("Could not read the QR code. Please scan again.");
             return;
         }
 
@@ -118,7 +108,7 @@ export default function MarkWithQR() {
         navigator.geolocation.getCurrentPosition(
             (position) => {
                 const { latitude, longitude } = position.coords;
-                submitAttendance(qrData, latitude, longitude);
+                submitAttendance(decodedText, latitude, longitude);
             },
             (err) => {
                 console.error("Location error during submission:", err);
@@ -127,7 +117,7 @@ export default function MarkWithQR() {
                     navigator.geolocation.getCurrentPosition(
                         (pos) => {
                             const { latitude, longitude } = pos.coords;
-                            submitAttendance(qrData, latitude, longitude);
+                            submitAttendance(decodedText, latitude, longitude);
                         },
                         () => {
                             setStatus("error");
@@ -144,7 +134,7 @@ export default function MarkWithQR() {
         );
     };
 
-    const submitAttendance = async (qrData, lat, lng) => {
+    const submitAttendance = async (qrToken, lat, lng) => {
         let webauthnCredential = null;
 
         try {
@@ -170,42 +160,18 @@ export default function MarkWithQR() {
 
         setStatus("submitting");
         try {
-            const payload = {
-                subjectId: qrData.subjectId,
-                date: qrData.date,
-                sessionId: qrData.sessionId,
-                token: qrData.token,
-                latitude: lat,
-                longitude: lng,
-                webauthn_credential: webauthnCredential ? webauthnCredential : null
-            };
-
-            // Use the correct endpoint path - previous code used /api/attendance/mark-qr
-            // Check if existing api client has base url. 
-            // api is axiosClient.js. Usually has baseURL.
-            // If code used "/api/attendance/mark-qr", it implies baseURL might not include /api prefix or it's duplicated?
-            // Let's assume standard axios client usage. The previous code had "/api/attendance/mark-qr".
-            // Let's respect that.
-            const response = await api.post("/attendance/mark-qr", payload);
-
-            if (response.data.status === "success") {
-                 setStatus("success");
-            } else if (response.data.proxy_suspected) {
-                setStatus("proxy");
-            } else {
-                 setStatus("success");
-            }
+            const response = await api.post("/attendance/qr-mark", {
+                qr_token: qrToken,
+                location: { lat, lng },
+                webauthn_credential: webauthnCredential,
+            });
+            setStatus(response.data.proxy_suspected ? "proxy" : "success");
             sessionStorage.removeItem("deviceBindingRequired");
         } catch (error) {
-            // Check if it's a device binding error
+            const detail = error.response?.data?.detail;
+            const message = typeof detail === "string" ? detail : "Unable to mark attendance. Scan the current code and try again.";
             if (error.response?.status === 403 && 
-                error.response?.data?.detail?.includes("New device detected")) {
-                // Store pending attendance data  
-                // We need to store qrData, lat, lng to retry.
-                // But submitAttendance expects them. 
-                // The setPendingAttendanceData called below uses {qrData, lat, lng} object.
-                setPendingAttendanceData({ qrData, lat, lng });
-                
+                message.includes("New device detected")) {
                 // Get user email
                 const user = JSON.parse(localStorage.getItem("user") || "{}");
                 setUserEmail(user.email || "");
@@ -213,25 +179,20 @@ export default function MarkWithQR() {
                 // Show device binding modal
                 setShowDeviceBindingModal(true);
                 setStatus("idle");
-            } else if (error.response?.status === 409) {
+            } else if (error.response?.status === 409 && /attendance already marked/i.test(message)) {
                 setStatus("already-marked");
             } else {
                 setStatus("error");
-                setErrorMsg(error.response?.data?.detail || "An error occurred while submitting attendance.");
+                setErrorMsg(message);
             }
         }
     };
 
-    const handleDeviceBindingSuccess = async () => {
+    const handleDeviceBindingSuccess = () => {
         setShowDeviceBindingModal(false);
         sessionStorage.removeItem("deviceBindingRequired");
-        
-        // Retry attendance if we have pending data
-        if (pendingAttendanceData) {
-            const { qrData, lat, lng } = pendingAttendanceData;
-            setPendingAttendanceData(null);
-            await submitAttendance(qrData, lat, lng);
-        }
+        // A short-lived code may have expired during device verification.
+        startScanning();
     };
 
     return (
@@ -346,9 +307,9 @@ export default function MarkWithQR() {
                             <XCircle size={56} strokeWidth={2.5} />
                         </div>
                         <div className="space-y-4">
-                            <h2 className="text-3xl font-black text-[var(--text-main)]">Proxy Detected!</h2>
+                            <h2 className="text-3xl font-black text-[var(--text-main)]">Location flagged</h2>
                             <p className="text-[var(--text-body)]">
-                                You are too far from the classroom. Your attendance has been marked as proxy.
+                                You are too far from the classroom. Your check-in was recorded and flagged for review.
                             </p>
                         </div>
                         <button
@@ -368,7 +329,7 @@ export default function MarkWithQR() {
                          <div className="space-y-4">
                              <h2 className="text-3xl font-black text-[var(--text-main)]">Already Marked!</h2>
                              <p className="text-[var(--text-body)]">
-                                 You have already marked your attendance for this session.
+                                 Attendance has already been recorded for this subject today.
                              </p>
                          </div>
                          <button

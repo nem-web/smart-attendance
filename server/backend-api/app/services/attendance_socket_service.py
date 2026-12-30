@@ -5,7 +5,6 @@ from itertools import count
 import logging
 import secrets
 import time
-from datetime import datetime
 from typing import Dict, List, Any
 
 from fastapi import HTTPException
@@ -15,8 +14,8 @@ from bson import errors as bson_errors
 
 from app.core.config import ORIGINS, ML_CONFIDENT_THRESHOLD, ML_UNCERTAIN_THRESHOLD
 from app.db.mongo import db
+from app.services.attendance_ledger import is_subject_teacher as _is_subject_teacher
 from app.services.attendance_ledger import record_marks
-from app.utils.geo import calculate_distance
 from app.utils.jwt_token import decode_jwt
 from app.utils.school_time import school_today
 
@@ -78,32 +77,6 @@ def _prune_close_receipts(now: float | None = None) -> None:
     while len(_closed_session_receipts) >= _MAX_CLOSE_RECEIPTS:
         oldest_key = next(iter(_closed_session_receipts))
         _closed_session_receipts.pop(oldest_key, None)
-
-
-def _is_subject_teacher(subject: Dict[str, Any] | None, user_id: Any) -> bool:
-    """Return True if user_id matches the subject's teacher_id or professor_ids."""
-    if not isinstance(subject, dict) or user_id is None:
-        return False
-    normalized_user_id = str(user_id).strip()
-    if not normalized_user_id:
-        return False
-
-    allowed_teachers: set[str] = set()
-    professor_ids = subject.get("professor_ids")
-    if isinstance(professor_ids, (list, tuple, set)):
-        for pid in professor_ids:
-            if pid is not None:
-                normalized_pid = str(pid).strip()
-                if normalized_pid:
-                    allowed_teachers.add(normalized_pid)
-
-    teacher_id = subject.get("teacher_id")
-    if teacher_id is not None:
-        normalized_teacher_id = str(teacher_id).strip()
-        if normalized_teacher_id:
-            allowed_teachers.add(normalized_teacher_id)
-
-    return normalized_user_id in allowed_teachers
 
 
 async def _authorize_session_control(
@@ -266,6 +239,7 @@ async def handle_join_session(sid, data):
             "lon": lon,
             "subjectId": str(subject_oid),
             "teacher_id": str(auth_user["user_id"]),
+            "teacher_sid": sid,
         }
 
         if session_id not in active_sessions:
@@ -279,145 +253,28 @@ async def handle_join_session(sid, data):
     return {"ok": True, **joined_payload}
 
 
+def require_qr_session(session_id, subject_id, teacher_id, generation):
+    """Check under the session lock so a close/rejoin cannot race a scan."""
+    live = session_locations.get(session_id)
+    if (
+        not live
+        or session_id in _closing_sessions
+        or session_id not in active_sessions
+        or live.get("subjectId") != subject_id
+        or _socket_users.get(live.get("teacher_sid"), {}).get("user_id") != teacher_id
+        or live.get("teacher_id") != teacher_id
+        or _session_generations.get(session_id) != generation
+    ):
+        raise HTTPException(403, "Inactive or mismatched QR session")
+    return live
+
+
 @sio.on("student_scan")
 async def handle_scan_qr(sid, data):
-    """
-    Student scans QR code.
-    Data: { sessionId, studentId, latitude, longitude, timestamp }
-    """
-    session_id = data.get("sessionId")
-    student_id = data.get("studentId")
-    lat = data.get("latitude")
-    lon = data.get("longitude")
-    timestamp = data.get("timestamp", datetime.utcnow().isoformat())
-
-    auth_user = _socket_users.get(sid)
-    if not auth_user:
-        await sio.emit("scan_error", {"message": "Authentication required"}, room=sid)
-        return
-
-    if not session_id or not student_id:
-        await sio.emit("scan_error", {"message": "Invalid data"}, room=sid)
-        return
-
-    if auth_user.get("role") == "student" and str(auth_user["user_id"]) != str(
-        student_id
-    ):
-        await sio.emit(
-            "scan_error",
-            {"message": "Forbidden: cannot scan for another student"},
-            room=sid,
-        )
-        return
-
-    if auth_user.get("role") not in ("student", "teacher", "admin"):
-        await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
-        return
-
-    # Get session info
-    session_info = session_locations.get(session_id)
-    teacher_lat = session_info.get("lat") if session_info else 0
-    teacher_lon = session_info.get("lon") if session_info else 0
-    subject_id = session_info.get("subjectId") if session_info else None
-
-    if (
-        not subject_id
-        or not ObjectId.is_valid(subject_id)
-        or not ObjectId.is_valid(student_id)
-    ):
-        await sio.emit(
-            "scan_error", {"message": "Invalid session or student ID"}, room=sid
-        )
-        return
-
-    enrolled = await db.subjects.find_one(
-        {"_id": ObjectId(subject_id), "students.student_id": ObjectId(student_id)},
-        {"_id": 1},
-    )
-    if not enrolled:
-        await sio.emit(
-            "scan_error",
-            {"message": "Student not enrolled in this subject"},
-            room=sid,
-        )
-        return
-
-    # 1. Proxy Calculation
-    is_proxy = False
-    proxy_distance = 0
-
-    teacher_loc = session_locations.get(session_id)
-    if teacher_loc and lat and lon:
-        try:
-            # Using standard util
-            teacher_lat = teacher_loc["lat"]
-            teacher_lon = teacher_loc["lon"]
-
-            # Use utility function
-            proxy_distance = calculate_distance(
-                float(lat), float(lon), teacher_lat, teacher_lon
-            )
-
-            if proxy_distance > 50:
-                is_proxy = True
-        except Exception as e:
-            logger.error(f"Error calculating distance: {e}")
-
-    # 2. Deduplication and buffer append under session lock
-    school_day = school_today().isoformat()
-    scan_data = {
-        "studentId": student_id,
-        "timestamp": timestamp,
-        "schoolDay": school_day,
-        "location": {"lat": lat, "lon": lon},
-        "status": "Proxy" if is_proxy else "Present",
-        "distance": proxy_distance,
-        "isProxy": is_proxy,
-        "subjectId": subject_id,  # Needed for persistence
-    }
-
-    async with _acquire_session_lock(session_id):
-        if session_id in _closing_sessions or session_id not in session_locations:
-            await sio.emit(
-                "scan_error", {"message": "Session is closing or closed"}, room=sid
-            )
-            return
-
-        if session_id not in active_sessions:
-            active_sessions[session_id] = []
-
-        already_scanned = any(
-            s["studentId"] == student_id and s.get("schoolDay") == school_day
-            for s in active_sessions[session_id]
-        )
-        if already_scanned:
-            scan_data["status"] = "Duplicate"
-        else:
-            active_sessions[session_id].append(scan_data)
-
-    # 4. Emit event to room (Teacher receives this)
-    student_info = await db.students.find_one(
-        {"userId": ObjectId(str(student_id))}, {"name": 1, "roll": 1}
-    )
-    student_payload = {
-        "id": str(student_id),
-        "name": student_info.get("name", "Unknown") if student_info else "Unknown",
-        "roll": student_info.get("roll", "") if student_info else "",
-    }
+    """Only the signed HTTP flow can verify the device and commit a scan."""
     await sio.emit(
-        "student_scanned",
-        {
-            **scan_data,
-            "student": student_payload,
-            "is_proxy_suspected": is_proxy,
-        },
-        room=session_id,
-    )
-
-    # Acknowledge to student that scan is queued in session buffer (not yet persisted)
-    await sio.emit(
-        "scan_ack",
-        {"status": "queued", "buffered": True, "isProxy": is_proxy},
+        "scan_error",
+        {"message": "Forbidden: use the signed attendance scanner"},
         room=sid,
     )
 

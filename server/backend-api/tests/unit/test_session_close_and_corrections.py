@@ -269,54 +269,18 @@ async def test_reconcile_ignores_superseded_marked_when_canonical_exists():
 
 
 @pytest.mark.asyncio
-async def test_concurrent_scans_behind_flush_deduplicate_without_duplicate_pending():
+async def test_unsigned_socket_scans_cannot_queue_attendance(monkeypatch):
     session_id = "sess-race-1"
-    subject_id = ObjectId()
     student_id = str(ObjectId())
-
-    sock.session_locations.clear()
-    sock.active_sessions.clear()
-    sock._closing_sessions.clear()
-    sock._socket_users.clear()
-
-    sock.session_locations[session_id] = {
-        "lat": 10.0,
-        "lon": 20.0,
-        "subjectId": str(subject_id),
-        "teacher_id": str(ObjectId()),
-    }
-    sock.active_sessions[session_id] = []
-    sock._socket_users["sid-a"] = {"user_id": student_id, "role": "student"}
-    sock._socket_users["sid-b"] = {"user_id": student_id, "role": "student"}
-
-    mock_subjects = MagicMock()
-    mock_subjects.find_one = AsyncMock(return_value={"_id": subject_id})
-    mock_students = MagicMock()
-    mock_students.find_one = AsyncMock(return_value={"name": "Stu", "roll": "1"})
-
-    payload = {
-        "sessionId": session_id,
-        "studentId": student_id,
-        "latitude": 10.0,
-        "longitude": 20.0,
-        "timestamp": "2026-04-02T10:00:00Z",
-    }
-
-    with (
-        patch.object(sock.db, "subjects", mock_subjects),
-        patch.object(sock.db, "students", mock_students),
-        patch.object(sock.sio, "emit", new=AsyncMock()) as emit,
-    ):
-        async with sock._acquire_session_lock(session_id):
-            t1 = asyncio.create_task(sock.handle_scan_qr("sid-a", dict(payload)))
-            t2 = asyncio.create_task(sock.handle_scan_qr("sid-b", dict(payload)))
-            await asyncio.sleep(0.05)
-        await asyncio.gather(t1, t2)
-
-    assert len(sock.active_sessions[session_id]) == 1
-    statuses = [
-        call.args[1]["status"]
-        for call in emit.await_args_list
-        if call.args and call.args[0] == "student_scanned"
-    ]
-    assert sorted(statuses) == ["Duplicate", "Present"]
+    monkeypatch.setitem(sock.active_sessions, session_id, [])
+    monkeypatch.setitem(
+        sock.session_locations, session_id, {"subjectId": str(ObjectId())}
+    )
+    monkeypatch.setitem(
+        sock._socket_users, "sid", {"user_id": student_id, "role": "student"}
+    )
+    payload = {"sessionId": session_id, "studentId": student_id}
+    with patch.object(sock.sio, "emit", new=AsyncMock()) as emit:
+        await asyncio.gather(*(sock.handle_scan_qr("sid", payload) for _ in range(2)))
+    assert not sock.active_sessions[session_id]
+    assert [call.args[0] for call in emit.await_args_list] == ["scan_error"] * 2

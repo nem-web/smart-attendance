@@ -12,7 +12,6 @@ from app.api.routes import analytics, attendance, teacher_settings
 from app.schemas.attendance import QRAttendanceRequest
 from app.services import attendance_socket_service as sockets
 from app.services import qr_service
-from app.utils.qr_token import create_qr_token
 from app.utils.school_time import school_now, school_today
 
 # 20:00 UTC on Sunday is already 01:30 on Monday in the school's time zone.
@@ -99,7 +98,7 @@ async def mark_qr(db, qr_date, log=None):
     with (
         patch.object(attendance, "db", db),
         patch.object(attendance, "record_marks", log or AsyncMock()),
-        patch.object(attendance, "sio", MagicMock(emit=AsyncMock())),
+        patch.object(sockets, "sio", MagicMock(emit=AsyncMock())),
         patch.object(
             attendance,
             "parse_authentication_credential_json",
@@ -121,7 +120,7 @@ async def mark_qr(db, qr_date, log=None):
 
 
 @pytest.mark.asyncio
-async def test_qr_attendance_is_saved_under_the_school_date():
+async def test_qr_attendance_is_saved_under_the_school_date(mock_qr_scan):
     db = MagicMock()
     db.users.find_one = AsyncMock(return_value={"_id": STUDENT})
     db.students.find_one = AsyncMock(return_value=None)
@@ -131,15 +130,15 @@ async def test_qr_attendance_is_saved_under_the_school_date():
         subjectId=str(SUBJECT),
         date=NOW_UTC.isoformat(),
         sessionId="session",
-        token="token",
+        token=mock_qr_scan(db, SUBJECT, STUDENT, "session"),
         latitude=0,
         longitude=0,
         webauthn_credential={"id": "cred-1"},
     )
     with (
         patch.object(attendance, "db", db),
-        patch.object(attendance, "record_marks", write),
-        patch.object(attendance, "sio", MagicMock(emit=AsyncMock())),
+        patch.object(qr_service, "record_marks", write),
+        patch.object(sockets, "sio", MagicMock(emit=AsyncMock())),
         patch.object(
             attendance,
             "parse_authentication_credential_json",
@@ -160,7 +159,13 @@ async def test_qr_attendance_is_saved_under_the_school_date():
         )
 
     write.assert_awaited_once_with(
-        db, SUBJECT, SCHOOL_DATE, {STUDENT: True}, method="qr", scan_audit=ANY
+        db,
+        SUBJECT,
+        SCHOOL_DATE,
+        {STUDENT: True},
+        method="signed_qr",
+        scan_audit=ANY,
+        qr_receipt=ANY,
     )
 
 
@@ -174,13 +179,11 @@ async def test_qr_code_from_yesterday_at_the_school_is_rejected():
 
 
 @pytest.mark.asyncio
-async def test_signed_qr_attendance_uses_the_school_date(monkeypatch):
+async def test_signed_qr_attendance_uses_the_school_date(monkeypatch, live_qr):
     collection = MagicMock(find_one=AsyncMock(return_value={"_id": 1}))
     monkeypatch.setattr(qr_service, "qr_attendance_col", collection)
     with pytest.raises(HTTPException, match="already marked"):
-        await qr_service.validate_qr_and_mark(
-            create_qr_token(str(SUBJECT)), str(STUDENT)
-        )
+        await qr_service.validate_qr_and_mark(live_qr(SUBJECT), str(STUDENT))
     assert collection.find_one.await_args.args[0]["date"] == SCHOOL_DATE
 
 

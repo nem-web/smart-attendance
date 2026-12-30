@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import api from "../../api/axiosClient";
 import { createSocket } from "../../socket";
 import ErrorBoundary from "../common/ErrorBoundary";
+import useSignedQR from "./useSignedQR";
 import RotatingQR from "./RotatingQR";
 import { 
   X, 
@@ -72,9 +73,7 @@ export default function LiveAttendanceModal({
 
   const isMounted = React.useRef(true);
 
-  // Timer state for QR refresh
-  const [timeLeft, setTimeLeft] = useState(60);
-  const [qrToken, setQrToken] = useState("");
+  const [generation, setGeneration] = useState(null);
 
   // Rejoining a room does not replay missed scans. Only a new session can
   // clear this flag. The ref also guards Stop before React renders the warning.
@@ -122,32 +121,7 @@ export default function LiveAttendanceModal({
     return () => { isMounted.current = false; };
   }, [teacherLocation]);
 
-  // Generate QR Token
-  useEffect(() => {
-    const generateToken = () => {
-      const data = {
-        subjectId,
-        sessionId,
-        date: new Date().toISOString(),
-        token: `${sessionId}-${Date.now()}` // Unique token
-      };
-      setQrToken(JSON.stringify(data));
-    };
-
-    generateToken(); // Initial token
-
-    const timer = setInterval(() => {
-      setTimeLeft((prev) => {
-        if (prev <= 1) {
-          generateToken();
-          return 60;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(timer);
-  }, [sessionId, subjectId]);
+  const qr = useSignedQR(subjectId, sessionId, status === "Live" ? generation : null);
 
   // Scan events can omit the session ID. Own a separate connection so a
   // previous room cannot deliver scans to this session or the shared ML socket.
@@ -155,6 +129,7 @@ export default function LiveAttendanceModal({
     if (!subjectId) return;
     const onConnect = () => {
       sessionGenerationRef.current = null;
+      setGeneration(null);
       if (!interrupted.current && !confirmation.current) setStatus("Live");
       if (!confirmation.current || !socketFlushedRef.current) {
         socket.emit(
@@ -167,6 +142,7 @@ export default function LiveAttendanceModal({
               ack?.generation !== null
             ) {
               sessionGenerationRef.current = ack.generation;
+              setGeneration(ack.generation);
             }
           }
         );
@@ -174,6 +150,7 @@ export default function LiveAttendanceModal({
     };
     const onDisconnect = () => {
       sessionGenerationRef.current = null;
+      setGeneration(null);
       if (!confirmation.current) {
         if (atRiskRef) atRiskRef.current = true;
         interrupted.current = true;
@@ -188,6 +165,7 @@ export default function LiveAttendanceModal({
         data?.generation !== null
       ) {
         sessionGenerationRef.current = data.generation;
+        setGeneration(data.generation);
       }
     };
 
@@ -537,8 +515,7 @@ export default function LiveAttendanceModal({
         allStudents={allStudents ?? []}
         status={status}
         scannedStudents={scannedStudents.filter(scan => enrolled.has(scan.student.id))}
-        timeLeft={timeLeft}
-        qrToken={qrToken}
+        qr={qr}
         handleStopAndSave={handleStopAndSave}
         isSaving={isSaving}
         saveError={saveError}
@@ -549,7 +526,7 @@ export default function LiveAttendanceModal({
 
 function LiveAttendanceView({
   sessionId, subjectName, onClose, teacherLocation, allStudents, scannedStudents,
-  timeLeft, qrToken, handleStopAndSave, isSaving, status, saveError,
+  qr, handleStopAndSave, isSaving, status, saveError,
 }) {
   const incomplete = status === "Interrupted";
   const [activeTab, setActiveTab] = useState("Present");
@@ -615,7 +592,7 @@ function LiveAttendanceView({
                                 className="stroke-[var(--primary)] fill-none transition-all duration-1000 ease-linear shadow-[0_0_10px_rgba(var(--primary),0.5)]" 
                                 strokeWidth="4"
                                 strokeDasharray="904.78" // 2 * PI * 144
-                                strokeDashoffset={904.78 - (904.78 * timeLeft) / 5}
+                                strokeDashoffset={904.78 * (1 - (qr.ttl ? Math.min(qr.seconds / qr.ttl, 1) : 0))}
                                 strokeLinecap="round"
                             />
                          </svg>
@@ -624,15 +601,16 @@ function LiveAttendanceView({
                     {/* White Card Container */}
                     <div className="relative p-6 bg-[var(--bg-card)] rounded-2xl shadow-xl shadow-[var(--primary)]/20 border border-[var(--bg-card)] z-10">
                         {status === "Live" ? (
-                          <RotatingQR token={qrToken} onClose={() => {}} compact />
+                          qr.error ? <p role="alert" className="max-w-[200px]">{qr.error}</p> :
+                          <RotatingQR token={qr.token} onClose={() => {}} compact />
                         ) : (
                           <p className="text-[var(--text-main)]">{incomplete ? "Check-ins paused" : status}</p>
                         )}
                     </div>
                 </div>
                 {/* Timer Text */}
-                {status === "Live" && (
-                  <p className="text-[var(--warning)] font-bold text-xs mt-6 relative z-10">Code refreshes in: {timeLeft.toString().padStart(2, '0')}s</p>
+                {status === "Live" && qr.token && (
+                  <p className="text-[var(--warning)] font-bold text-xs mt-6 relative z-10">Code refreshes in: {qr.seconds.toString().padStart(2, '0')}s</p>
                 )}
             </div>
 
@@ -643,7 +621,6 @@ function LiveAttendanceView({
                     </div>
                     <p className="leading-tight text-[var(--text-body)] font-medium">Ask students to scan from the Student app</p>
                 </div>
-                <span className="opacity-40 font-bold text-[10px]">Auto-rotate every 60s</span>
             </div>}
             
             {/* Decorative background blur */}
@@ -899,8 +876,12 @@ LiveAttendanceView.propTypes = {
   allStudents: PropTypes.array.isRequired,
   status: PropTypes.oneOf(["Live", "Stopped", "Connecting", "Interrupted"]).isRequired,
   scannedStudents: PropTypes.array.isRequired,
-  timeLeft: PropTypes.number.isRequired,
-  qrToken: PropTypes.string.isRequired,
+  qr: PropTypes.shape({
+    token: PropTypes.string.isRequired,
+    seconds: PropTypes.number.isRequired,
+    ttl: PropTypes.number.isRequired,
+    error: PropTypes.string.isRequired,
+  }).isRequired,
   handleStopAndSave: PropTypes.func.isRequired,
   isSaving: PropTypes.bool.isRequired,
   saveError: PropTypes.string,

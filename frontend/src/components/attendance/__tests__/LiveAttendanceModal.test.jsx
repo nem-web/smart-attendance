@@ -17,7 +17,7 @@ const { mockSocket } = vi.hoisted(() => ({
 }));
 
 vi.mock("../../../api/axiosClient", () => ({
-  default: { post: vi.fn().mockResolvedValue({ data: { ok: true } }) },
+  default: { get: vi.fn(async () => ({ data: { qr_token: "test", expires_in_seconds: 10 } })), post: vi.fn().mockResolvedValue({ data: { ok: true } }) },
 }));
 vi.mock("../../../api/teacher", () => ({
   fetchSubjectStudents: vi.fn().mockResolvedValue([

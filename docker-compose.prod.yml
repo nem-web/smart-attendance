@@ -3,7 +3,8 @@ services:
     restart: always
     deploy:
       replicas: 1 # Set to 1 because we use host port binding 8000:8000
-    command: gunicorn app.main:app -w 4 -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000
+    # Signed QR requests and live Socket.IO rooms share process-local state.
+    command: gunicorn app.main:app -w 1 -k uvicorn.workers.UvicornWorker --bind 0.0.0.0:8000
     volumes: []
 
   ml-service:

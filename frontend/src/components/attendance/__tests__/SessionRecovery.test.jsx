@@ -16,7 +16,7 @@ const { socket, qr } = vi.hoisted(() => ({
 vi.mock("../../../socket", () => ({ default: socket, createSocket: () => socket }));
 vi.mock("../RotatingQR", () => ({ default: () => qr() }));
 vi.mock("../../../api/axiosClient", () => ({
-  default: { post: vi.fn(async () => ({})) },
+  default: { get: vi.fn(async () => ({ data: { qr_token: "test", expires_in_seconds: 10 } })), post: vi.fn(async () => ({})) },
 }));
 vi.mock("../../../api/teacher", () => ({
   fetchSubjectStudents: vi.fn(async () => [

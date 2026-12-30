@@ -8,17 +8,20 @@ from fastapi import HTTPException
 
 
 from app.services import qr_service
-from app.utils.qr_token import create_qr_token
 
 
 @pytest.mark.asyncio
-async def test_concurrent_qr_scans_create_only_one_record(db, monkeypatch):
+async def test_concurrent_qr_scans_create_only_one_record(live_qr, db, monkeypatch):
     student_id = str(ObjectId())
     course_id = str(ObjectId())
     collection = db["qr_attendance"]
 
     await db.subjects.insert_one(
-        {"_id": ObjectId(course_id), "students": [{"student_id": ObjectId(student_id)}]}
+        {
+            "_id": ObjectId(course_id),
+            "professor_ids": [live_qr.teacher],
+            "students": [{"student_id": ObjectId(student_id)}],
+        }
     )
 
     monkeypatch.setattr(qr_service, "db", db)
@@ -49,8 +52,8 @@ async def test_concurrent_qr_scans_create_only_one_record(db, monkeypatch):
 
     monkeypatch.setattr(collection, "find_one", synchronized_find_one)
 
-    token_one = create_qr_token(course_id)
-    token_two = create_qr_token(course_id)
+    token_one = live_qr(course_id)
+    token_two = live_qr(course_id)
 
     assert token_one != token_two
 
@@ -83,6 +86,7 @@ async def test_concurrent_qr_scans_create_only_one_record(db, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_qr_attendance_rejects_write_when_index_fails(
+    live_qr,
     monkeypatch,
 ):
     course_id = str(ObjectId())
@@ -93,7 +97,11 @@ async def test_qr_attendance_rejects_write_when_index_fails(
     collection.create_index.side_effect = OperationFailure("Index creation failed")
 
     database = AsyncMock()
-    database.subjects.find_one.return_value = {"_id": ObjectId(course_id)}
+    database.subjects.find_one.return_value = {
+        "_id": ObjectId(course_id),
+        "professor_ids": [live_qr.teacher],
+        "students": [{"student_id": ObjectId(student_id)}],
+    }
 
     monkeypatch.setattr(qr_service, "db", database)
     monkeypatch.setattr(qr_service, "qr_attendance_col", collection)
@@ -104,7 +112,7 @@ async def test_qr_attendance_rejects_write_when_index_fails(
     )
 
     with pytest.raises(HTTPException) as exc:
-        await qr_service.validate_qr_and_mark(create_qr_token(course_id), student_id)
+        await qr_service.validate_qr_and_mark(live_qr(course_id), student_id)
 
     assert exc.value.status_code == 503
     collection.insert_one.assert_not_called()
@@ -112,25 +120,29 @@ async def test_qr_attendance_rejects_write_when_index_fails(
 
 
 @pytest.mark.asyncio
-async def test_qr_course_id_case_cannot_bypass_duplicate_guard(db, monkeypatch):
+async def test_qr_course_id_case_cannot_bypass_duplicate_guard(
+    live_qr, db, monkeypatch
+):
     student_id = str(ObjectId())
     course_id = str(ObjectId())
     collection = db["qr_attendance"]
 
     await db.subjects.insert_one(
-        {"_id": ObjectId(course_id), "students": [{"student_id": ObjectId(student_id)}]}
+        {
+            "_id": ObjectId(course_id),
+            "professor_ids": [live_qr.teacher],
+            "students": [{"student_id": ObjectId(student_id)}],
+        }
     )
 
     monkeypatch.setattr(qr_service, "db", db)
     monkeypatch.setattr(qr_service, "qr_attendance_col", collection)
     monkeypatch.setattr(qr_service, "consume_nonce", AsyncMock(return_value=True))
 
-    await qr_service.validate_qr_and_mark(create_qr_token(course_id), student_id)
+    await qr_service.validate_qr_and_mark(live_qr(course_id), student_id)
 
     with pytest.raises(HTTPException) as exc:
-        await qr_service.validate_qr_and_mark(
-            create_qr_token(course_id.upper()), student_id
-        )
+        await qr_service.validate_qr_and_mark(live_qr(course_id.upper()), student_id)
 
     assert exc.value.status_code == 409
     assert await collection.count_documents({"student_id": student_id}) == 1
