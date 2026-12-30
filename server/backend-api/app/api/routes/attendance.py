@@ -5,6 +5,7 @@ from typing import Dict
 
 from bson import ObjectId
 from bson import errors as bson_errors
+from pydantic import BaseModel
 from fastapi import (
     APIRouter,
     HTTPException,
@@ -903,3 +904,53 @@ async def confirm_attendance(
         "present_updated": len(present_set),
         "absent_updated": len(absent_set),
     }
+
+
+@router.get("/video-session/{session_id}/policy")
+async def get_video_session_policy(
+    session_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Return detection, confidence/review, privacy, and failure policy."""
+    from app.services.video_attendance_service import get_video_attendance_policy
+
+    return {
+        "session_id": session_id,
+        "policy": get_video_attendance_policy(),
+    }
+
+
+class VideoSessionProcessRequest(BaseModel):
+    frames: list[Dict] = []
+    retain_raw_video: bool = False
+    consent_granted: bool = False
+
+
+@router.post("/video-session/{session_id}/process")
+@limiter.limit(RATE_LIMIT_ATTENDANCE_MARK)
+async def process_video_session_attendance(
+    session_id: str,
+    request: Request,
+    response: Response,
+    payload: VideoSessionProcessRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Process sampled video-feed frames for an authorized active attendance session."""
+    from app.services.video_attendance_service import process_session_video_frames
+
+    try:
+        return await process_session_video_frames(
+            db,
+            session_id=session_id,
+            actor_id=str(current_user.get("id", "")),
+            actor_role=str(current_user.get("role", "")),
+            frames=payload.frames,
+            retain_raw_video=payload.retain_raw_video,
+            consent_granted=payload.consent_granted,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
