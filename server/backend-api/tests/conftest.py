@@ -279,3 +279,59 @@ async def login_teacher(db):
 @pytest.fixture
 def student_token_header(make_token_header):
     return lambda sid: make_token_header(sid, "student")
+
+
+@pytest.fixture
+def live_qr(monkeypatch):
+    """Issue a QR for a known active room, with no state shared between tests."""
+    from bson import ObjectId
+    from app.services import attendance_socket_service as sessions
+    from app.utils.qr_token import create_qr_token
+
+    teacher = ObjectId()
+    monkeypatch.setattr(sessions, "_session_save_locks", {})
+
+    def issue(course_id, room="class", owner=teacher):
+        monkeypatch.setitem(
+            sessions._socket_users, "teacher-sid", {"user_id": str(owner)}
+        )
+        monkeypatch.setitem(
+            sessions.session_locations,
+            room,
+            {
+                "subjectId": str(ObjectId(course_id)),
+                "teacher_id": str(owner),
+                "teacher_sid": "teacher-sid",
+                "lat": 0,
+                "lon": 0,
+            },
+        )
+        monkeypatch.setitem(sessions.active_sessions, room, [])
+        monkeypatch.setitem(sessions._session_generations, room, "test:1")
+        return create_qr_token(str(course_id), str(owner), room, "test:1")
+
+    issue.teacher = teacher
+    return issue
+
+
+@pytest.fixture
+def mock_qr_scan(live_qr, monkeypatch):
+    """Exercise the signed path with mock storage for device, date and GPS tests."""
+    from app.services import qr_service
+    from unittest.mock import MagicMock
+
+    def prepare(database, subject, student, room):
+        course = database.subjects.find_one.return_value
+        course.update(
+            professor_ids=[live_qr.teacher], students=[{"student_id": student}]
+        )
+        database.attendance.find_one = AsyncMock(return_value=None)
+        collection = MagicMock(
+            find_one=AsyncMock(return_value=None), create_index=AsyncMock()
+        )
+        monkeypatch.setattr(qr_service, "db", database)
+        monkeypatch.setattr(qr_service, "qr_attendance_col", collection)
+        monkeypatch.setattr(qr_service, "consume_nonce", AsyncMock(return_value=True))
+        return live_qr(subject, room)
+
+    return prepare

@@ -32,7 +32,7 @@ def _make_fake_db(session_doc: dict, student_doc: dict):
 
 
 @pytest.mark.asyncio
-async def test_qr_attendance_remains_present_when_proxy_suspected():
+async def test_qr_attendance_remains_present_when_proxy_suspected(mock_qr_scan):
     student_oid = ObjectId()
     subject_oid = ObjectId()
     session_doc = {
@@ -46,20 +46,33 @@ async def test_qr_attendance_remains_present_when_proxy_suspected():
     payload = QRAttendanceRequest(
         subjectId=str(subject_oid),
         date=school_today().isoformat(),
-        token="tok-1",
+        token=mock_qr_scan(db, subject_oid, student_oid, session_doc["sessionId"]),
         sessionId="sess-1",
         latitude=28.7,
         longitude=77.3,
+        webauthn_credential={"id": "cred-1"},
     )
     user = {"id": str(student_oid), "role": "student"}
-    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))
 
     with (
         patch("app.api.routes.attendance.db", db),
         patch(
-            "app.api.routes.attendance.record_marks", new_callable=AsyncMock
+            "app.api.routes.attendance.parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="cred-1"),
+        ),
+        patch(
+            "app.services.attendance_device_service.is_registry_active",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch("app.api.routes.attendance.verify_auth_response", new_callable=AsyncMock),
+        patch(
+            "app.services.qr_service.record_marks", new_callable=AsyncMock
         ) as mock_record,
-        patch("app.api.routes.attendance.sio.emit", new_callable=AsyncMock),
+        patch(
+            "app.services.attendance_socket_service.sio.emit", new_callable=AsyncMock
+        ),
     ):
         res = await mark_attendance_qr(
             payload=payload, request=request, response=Response(), current_user=user
@@ -74,7 +87,7 @@ async def test_qr_attendance_remains_present_when_proxy_suspected():
 
 
 @pytest.mark.asyncio
-async def test_qr_attendance_present_when_unflagged():
+async def test_qr_attendance_present_when_unflagged(mock_qr_scan):
     student_oid = ObjectId()
     subject_oid = ObjectId()
     session_doc = {
@@ -88,20 +101,33 @@ async def test_qr_attendance_present_when_unflagged():
     payload = QRAttendanceRequest(
         subjectId=str(subject_oid),
         date=school_today().isoformat(),
-        token="tok-2",
+        token=mock_qr_scan(db, subject_oid, student_oid, session_doc["sessionId"]),
         sessionId="sess-2",
         latitude=28.6,
         longitude=77.2,
+        webauthn_credential={"id": "cred-2"},
     )
     user = {"id": str(student_oid), "role": "student"}
-    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"))
+    request = SimpleNamespace(headers={}, client=SimpleNamespace(host="127.0.0.1"))
 
     with (
         patch("app.api.routes.attendance.db", db),
         patch(
-            "app.api.routes.attendance.record_marks", new_callable=AsyncMock
+            "app.api.routes.attendance.parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="cred-2"),
+        ),
+        patch(
+            "app.services.attendance_device_service.is_registry_active",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch("app.api.routes.attendance.verify_auth_response", new_callable=AsyncMock),
+        patch(
+            "app.services.qr_service.record_marks", new_callable=AsyncMock
         ) as mock_record,
-        patch("app.api.routes.attendance.sio.emit", new_callable=AsyncMock),
+        patch(
+            "app.services.attendance_socket_service.sio.emit", new_callable=AsyncMock
+        ),
     ):
         res = await mark_attendance_qr(
             payload=payload, request=request, response=Response(), current_user=user

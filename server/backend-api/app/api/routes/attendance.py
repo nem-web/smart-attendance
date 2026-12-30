@@ -5,6 +5,7 @@ from typing import Dict
 
 from bson import ObjectId
 from bson import errors as bson_errors
+from pydantic import BaseModel
 from fastapi import (
     APIRouter,
     HTTPException,
@@ -27,14 +28,14 @@ from app.db.mongo import db
 from app.services.attendance_ledger import record_marks
 from app.services.ml_client import ml_client
 from app.schemas.attendance import AttendanceConfirm
-from app.utils.geo import calculate_distance
+from app.services.qr_service import validate_qr_and_mark
 from app.schemas.attendance import QRAttendanceRequest
 from app.core.security import get_current_user
 from app.utils.jwt_token import decode_jwt
 from app.utils.school_time import school_now, school_today
 from fastapi import Depends
 
-from app.services.attendance_socket_service import stop_and_save_session, sio
+from app.services.attendance_socket_service import stop_and_save_session
 
 # Import WebAuthn verification
 from app.services.webauthn_service import verify_auth_response, get_rp_id
@@ -419,53 +420,10 @@ async def mark_attendance_qr(
     response: Response,
     current_user: dict = Depends(get_current_user),
 ):
-    """
-    Mark attendance via QR code with geofencing check and date validation.
-
-    Validates:
-    - subjectId exists
-    - date is today (prevents scanning old screenshots)
-    - token is valid
-    - student location within allowed radius
-
-    Commit a durable daily mark before notifying the live session.
-    """
+    """Compatibility endpoint: legacy fields cannot authorize an unsigned scan."""
     if current_user["role"] != "student":
-        raise HTTPException(status_code=403, detail="Only students can mark attendance")
+        raise HTTPException(403, "Only students can mark attendance")
 
-    # Fetch full user document for biometrics
-    try:
-        user_id = ObjectId(current_user["id"])
-        user_doc = await db.users.find_one({"_id": user_id})
-        if not user_doc:
-            raise HTTPException(status_code=404, detail="Student not found")
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid user ID")
-
-    # -------------------------------------------------------------------------
-    # WebAuthn Verification
-    # -------------------------------------------------------------------------
-    if payload.webauthn_credential:
-        origin = request.headers.get("origin")
-        rp_id = get_rp_id(origin)
-        try:
-            credential_model = parse_authentication_credential_json(
-                payload.webauthn_credential
-            )
-            # Pass the full user_doc, which has _id and webauthn_credentials
-            await verify_auth_response(user_doc, credential_model, origin, rp_id)
-        except Exception as e:
-            raise HTTPException(
-                status_code=400, detail=f"Biometric verification failed: {str(e)}"
-            )
-    elif (
-        user_doc.get("webauthn_credentials")
-        and len(user_doc["webauthn_credentials"]) > 0
-    ):
-        # If user has registered biometrics, they MUST use them.
-        raise HTTPException(status_code=400, detail="Biometric authentication required")
-
-    student_oid = user_id
     subject_id = payload.subjectId
 
     if not ObjectId.is_valid(subject_id):
@@ -474,7 +432,7 @@ async def mark_attendance_qr(
     subject_oid = ObjectId(subject_id)
 
     # Validate that the QR code was made today, in the school's time zone
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     try:
         qr_date = datetime.fromisoformat(payload.date.replace("Z", "+00:00"))
@@ -490,117 +448,89 @@ async def mark_attendance_qr(
                     "Please scan a fresh QR code."
                 ),
             )
+    except HTTPException:
+        raise
     except (ValueError, AttributeError) as e:
         raise HTTPException(status_code=400, detail=f"Invalid date format: {str(e)}")
 
-    # 1. Fetch Subject & Location
+    # 1. Fetch Subject & Location before biometric proof so malformed/missing
+    # targets return 400/404 fast.
     subject = await db.subjects.find_one({"_id": subject_oid})
     if not subject:
         raise HTTPException(status_code=404, detail="Subject not found")
 
-    # 2. Geofencing Check
-    is_proxy_suspected = False
-    dist = 0.0
-
-    # Try to get live session location first from socket service
-    # This allows for dynamic location updates per session
-    from app.services.attendance_socket_service import session_locations
-
-    session_loc = session_locations.get(payload.sessionId)
-
-    logger.debug("Session id: %s, session_loc: %s", payload.sessionId, session_loc)
-
-    teacher_lat = 0.0
-    teacher_lon = 0.0
-    radius = 50.0  # Default radius
-
-    location_cfg = subject.get("location")
-    if location_cfg:
-        radius = float(location_cfg.get("radius", 50.0))
-
-    if session_loc and "lat" in session_loc and "lon" in session_loc:
-        teacher_lat = float(session_loc["lat"])
-        teacher_lon = float(session_loc["lon"])
-        # If static location has radius configured, use it, else default 50
-    elif location_cfg:
-        # Fallback to static subject location
-        teacher_lat = float(location_cfg.get("lat", 0.0))
-        # Note: field name inconsistency possible: 'long' vs 'lon' vs 'lng'
-        teacher_lon = float(
-            location_cfg.get("long")
-            or location_cfg.get("lon")
-            or location_cfg.get("lng")
-            or 0.0
-        )
-
-    logger.debug(
-        "teacher_lat=%s, teacher_lon=%s, student_lat=%s, student_lon=%s",
-        teacher_lat,
-        teacher_lon,
-        payload.latitude,
-        payload.longitude,
+    await verify_qr_device(current_user, payload.webauthn_credential, request)
+    record = await validate_qr_and_mark(
+        payload.token,
+        current_user["id"],
+        location={"lat": payload.latitude, "lng": payload.longitude},
+        expected_course=subject_id,
+        expected_session=payload.sessionId,
     )
-
-    if teacher_lat != 0.0 and teacher_lon != 0.0:
-        dist = calculate_distance(
-            teacher_lat, teacher_lon, payload.latitude, payload.longitude
-        )
-        logger.debug("Calculated distance=%s, radius=%s", dist, radius)
-
-        if dist > radius:
-            is_proxy_suspected = True
-            logger.debug("Proxy suspected for session %s", payload.sessionId)
-    else:
-        logger.debug("Skipping distance calculation: teacher location is 0.0")
-
-    await record_marks(
-        db,
-        subject_oid,
-        today.isoformat(),
-        {student_oid: True},
-        method="qr",
-        scan_audit={
-            student_oid: {
-                "sessionId": payload.sessionId,
-                "distance": dist,
-                "isProxy": is_proxy_suspected,
-                "latitude": payload.latitude,
-                "longitude": payload.longitude,
-            }
-        },
-    )
-    timestamp_iso = datetime.now(timezone.utc).isoformat()
-
-    # Need student info for socket event
-    student_info = await db.students.find_one({"userId": student_oid})
-    student_name = student_info.get("name", "Unknown") if student_info else "Unknown"
-    student_roll = student_info.get("roll", "") if student_info else ""
-
-    # Emit to teacher's room
-    await sio.emit(
-        "student_scanned",
-        {
-            "student": {
-                "name": student_name,
-                "roll": student_roll,
-                "id": str(student_oid),
-            },
-            "timestamp": timestamp_iso,
-            "location": {
-                "lat": payload.latitude,
-                "lon": payload.longitude,
-            },
-            "is_proxy_suspected": is_proxy_suspected,
-            "distance": dist,
-        },
-        room=payload.sessionId,
-    )
-
     return {
         "message": "Attendance marked successfully",
-        "proxy_suspected": is_proxy_suspected,
-        "distance": dist,
+        "proxy_suspected": record["proxy_suspected"],
+        "distance": record["distance"],
     }
+
+
+async def verify_qr_device(current_user, credential, request):
+    """Require the active attendance device on both HTTP entry points."""
+    # Fetch full user document for biometrics
+    try:
+        user_id = ObjectId(current_user["id"])
+        user_doc = await db.users.find_one({"_id": user_id})
+        if not user_doc:
+            raise HTTPException(status_code=404, detail="Student not found")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+
+    # -------------------------------------------------------------------------
+    # Registered Attendance Device Proof (WebAuthn) - Required for QR attendance
+    # -------------------------------------------------------------------------
+    from app.services import attendance_device_service
+
+    if not credential:
+        active_cred = await attendance_device_service.get_active_credential(db, user_id)
+        if active_cred or (
+            user_doc.get("webauthn_credentials")
+            and len(user_doc["webauthn_credentials"]) > 0
+        ):
+            raise HTTPException(
+                status_code=400, detail="Biometric authentication required"
+            )
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                "Registered attendance device required for QR attendance. "
+                "Please register your device to continue."
+            ),
+        )
+
+    origin = request.headers.get("origin")
+    rp_id = get_rp_id(origin)
+    try:
+        credential_model = parse_authentication_credential_json(credential)
+        if not await attendance_device_service.is_registry_active(
+            db, user_id, credential_model.id
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    "Registered attendance device is inactive or revoked. "
+                    "Please re-register your device."
+                ),
+            )
+        # Pass the full user_doc, which has _id and webauthn_credentials
+        await verify_auth_response(user_doc, credential_model, origin, rp_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(
+            status_code=400, detail=f"Biometric verification failed: {str(e)}"
+        )
 
 
 @router.post("/mark")
@@ -624,11 +554,6 @@ async def mark_attendance(request: Request, response: Response, payload: Dict):
       "X-Device-ID": "unique-device-uuid"
     }
     """
-    # Extract device ID from header
-    device_id = request.headers.get("X-Device-ID")
-    if not device_id:
-        raise HTTPException(status_code=400, detail="X-Device-ID header is required")
-
     # Extract user from Authorization header
     auth_header = request.headers.get("Authorization")
     if not auth_header or not auth_header.startswith("Bearer "):
@@ -648,45 +573,12 @@ async def mark_attendance(request: Request, response: Response, payload: Dict):
         logger.error(f"Authentication failed: {str(e)}")
         raise HTTPException(status_code=401, detail="Invalid token")
 
-    # Check device binding - ONLY for students
-    # Teachers and admins are exempt from device binding
+    # Face + liveness attendance does not inherit the QR-specific device gate.
     if user_role == "student":
         try:
             user = await db.users.find_one({"_id": ObjectId(user_id)})
             if not user:
                 raise HTTPException(status_code=401, detail="User not found")
-
-            trusted_device_id = user.get("trusted_device_id")
-
-            # Case A: First time (no trusted device set) - Auto-bind and allow
-            if not trusted_device_id:
-                logger.info(
-                    "First-time device detected for user %s: %s. Auto-binding device.",
-                    user_id,
-                    device_id,
-                )
-                await db.users.update_one(
-                    {"_id": ObjectId(user_id)},
-                    {"$set": {"trusted_device_id": device_id}},
-                )
-            # Case B: Device matches
-            elif trusted_device_id == device_id:
-                logger.debug("Device match for user %s", user_id)
-            # Case C: Device mismatch - Require OTP verification
-            else:
-                logger.warning(
-                    "Device mismatch for user %s. Trusted: %s, Current: %s",
-                    user_id,
-                    trusted_device_id,
-                    device_id,
-                )
-                raise HTTPException(
-                    status_code=403,
-                    detail=(
-                        "New device detected. "
-                        "Please verify with OTP sent to your email."
-                    ),
-                )
         except bson_errors.InvalidId:
             raise HTTPException(status_code=400, detail="Invalid user ID")
     else:
@@ -997,15 +889,68 @@ async def confirm_attendance(
 
     marks = {**dict.fromkeys(present_set, True), **dict.fromkeys(absent_set, False)}
     if marks:
+        record_kwargs = {"teacher": teacher_id}
+        if payload.preserve_existing_present:
+            record_kwargs["preserve_existing_present"] = True
         await record_marks(
             db,
             subject_oid,
             date_str,
             marks,
-            teacher=teacher_id,
+            **record_kwargs,
         )
     return {
         "ok": True,
         "present_updated": len(present_set),
         "absent_updated": len(absent_set),
     }
+
+
+@router.get("/video-session/{session_id}/policy")
+async def get_video_session_policy(
+    session_id: str,
+    current_user: dict = Depends(get_current_user),
+):
+    """Return detection, confidence/review, privacy, and failure policy."""
+    from app.services.video_attendance_service import get_video_attendance_policy
+
+    return {
+        "session_id": session_id,
+        "policy": get_video_attendance_policy(),
+    }
+
+
+class VideoSessionProcessRequest(BaseModel):
+    frames: list[Dict] = []
+    retain_raw_video: bool = False
+    consent_granted: bool = False
+
+
+@router.post("/video-session/{session_id}/process")
+@limiter.limit(RATE_LIMIT_ATTENDANCE_MARK)
+async def process_video_session_attendance(
+    session_id: str,
+    request: Request,
+    response: Response,
+    payload: VideoSessionProcessRequest,
+    current_user: dict = Depends(get_current_user),
+):
+    """Process sampled video-feed frames for an authorized active attendance session."""
+    from app.services.video_attendance_service import process_session_video_frames
+
+    try:
+        return await process_session_video_frames(
+            db,
+            session_id=session_id,
+            actor_id=str(current_user.get("id", "")),
+            actor_role=str(current_user.get("role", "")),
+            frames=payload.frames,
+            retain_raw_video=payload.retain_raw_video,
+            consent_granted=payload.consent_granted,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))

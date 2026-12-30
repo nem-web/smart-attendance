@@ -196,20 +196,34 @@ async def apply_date_range(
         marked_days.add(day)
 
     # 3. Unexpired attendance_logs for any remaining missing (student, day) entries.
-    # Never infer absent status solely because a student is missing from a partial log.
+    # Resolve the latest audit event per (student, day) before applying source
+    # precedence. Never infer absent status solely because a student is missing from
+    # a partial log.
     log_days: set[str] = set()
+    log_latest: dict[tuple, tuple[str, int, bool]] = {}
+    seq = 0
     logs = target_db.attendance_logs.find({"subjectId": subject["_id"], "date": bounds})
     for log in await logs.to_list(length=None):
         day = log.get("date")
         if not day or not in_range(day):
             continue
         log_days.add(day)
+        log_ts = str(log.get("updatedAt") or log.get("createdAt") or "")
         for scan in log.get("students", []):
+            seq += 1
             sid = scan.get("studentId")
-            if sid is None or (sid, day) in resolved or (sid, day) in canonical:
+            if sid is None:
                 continue
+            scan_ts = str(scan.get("scanTime") or log_ts)
             is_present = not (bool(scan.get("isProxy")) or scan.get("present") is False)
-            resolved[(sid, day)] = is_present
+            key = (sid, day)
+            prev = log_latest.get(key)
+            if prev is None or (scan_ts, seq) > (prev[0], prev[1]):
+                log_latest[key] = (scan_ts, seq, is_present)
+
+    for key, (_, _, is_present) in log_latest.items():
+        if key not in resolved and key not in canonical:
+            resolved[key] = is_present
 
     # Canonical records always take precedence per (student, day).
     resolved.update(canonical)

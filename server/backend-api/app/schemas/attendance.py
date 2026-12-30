@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from datetime import date as Date
 from typing import Optional, List
 
@@ -26,6 +26,8 @@ class AttendanceConfirm(BaseModel):
 
 
 class QRAttendanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     subjectId: str
     date: str
     sessionId: str

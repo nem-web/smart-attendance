@@ -49,8 +49,11 @@ async def generate_reg_options(
                         "transports": cred.get("transports", []),
                     }
                 )
-            except Exception:
-                pass  # Ignore malformed credentials
+            except Exception as exc:
+                logger.debug(
+                    "Skipping malformed WebAuthn credential",
+                    error_type=type(exc).__name__,
+                )
 
     options = generate_registration_options(
         rp_id=rp_id,

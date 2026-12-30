@@ -24,7 +24,8 @@ Buffered live scans keep the server's school date at receipt across midnight.
   clients should refresh before resubmitting.
 - QR, signed QR, buffered scans and confirmations call record_marks. Scans
   never replace an existing mark. Direct duplicates return 409. Buffered
-  retries skip known marks. A suspected proxy counts as absent until reviewed.
+  retries skip known marks. A QR location flag is recorded for review and does
+  not change a valid check-in to absent.
   Unsubmitted students stay unmarked. Live session confirmation can explicitly
   submit absences.
 - A MongoDB replica set is required. A subject revision write serializes
@@ -41,6 +42,25 @@ Buffered live scans keep the server's school date at receipt across midnight.
 - This design preserves existing lifetime totals where historical details
   are missing. Date-filtered reads require reconciled daily marks. Complete
   the checks below before enabling the new readers on historical data.
+
+## Signed QR check-ins
+
+After the teacher joins a live Socket.IO room, send its session ID, subject
+and acknowledged generation to GET `/api/qr/generate` as `session_id`,
+`course_id` and `generation`. Display the returned `qr_token` unchanged for
+at most `expires_in_seconds`. Closing or reusing a room invalidates its codes.
+The student sends `qr_token`, `location` (lat and lng), and the registered
+device's `webauthn_credential` to POST `/api/attendance/qr-mark`. The access
+token identifies the student. A classroom shares a rotating code, but nonce
+consumption is per student. The daily ledger also prevents a second mark with
+a different code. Only committed scans trigger a live notification.
+
+Deploy the frontend and API together. Unsigned JSON codes and the old
+`student_scan` socket event no longer mark attendance. The compatibility
+`/api/attendance/mark-qr` endpoint requires a signed token with matching
+subject and session. Live rooms are process-local. Run one API worker per
+deployment until room state, locking and event delivery are shared across
+workers. The ML service has no such restriction.
 
 ## Staged migration and rollback
 

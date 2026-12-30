@@ -14,7 +14,6 @@ from app.services import attendance_daily, attendance_ledger
 from app.services import attendance_socket_service as sockets
 from app.services import qr_service
 from app.utils.jwt_token import create_jwt
-from app.utils.qr_token import create_qr_token
 from scripts.reconcile_attendance import reconcile
 
 
@@ -36,26 +35,30 @@ class AsyncIter:
 
 
 @pytest.mark.asyncio
-async def test_qr_invalid_student_id_does_not_burn_nonce(monkeypatch):
+async def test_qr_invalid_student_id_does_not_burn_nonce(live_qr, monkeypatch):
     consume = AsyncMock(return_value=True)
     monkeypatch.setattr(qr_service, "consume_nonce", consume)
     with pytest.raises(HTTPException) as exc:
         await qr_service.validate_qr_and_mark(
-            create_qr_token(str(ObjectId())), "not-an-object-id"
+            live_qr(str(ObjectId())), "not-an-object-id"
         )
     assert exc.value.status_code == 400
     consume.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_qr_unenrolled_student_does_not_burn_nonce(monkeypatch):
+async def test_qr_unenrolled_student_does_not_burn_nonce(live_qr, monkeypatch):
     course_id = ObjectId()
     student_id = ObjectId()
     other_student = ObjectId()
     mock_db = MagicMock()
     mock_db.attendance.find_one = AsyncMock(return_value=None)
     mock_db.subjects.find_one = AsyncMock(
-        return_value={"_id": course_id, "students": [{"student_id": other_student}]}
+        return_value={
+            "_id": course_id,
+            "professor_ids": [live_qr.teacher],
+            "students": [{"student_id": other_student}],
+        }
     )
     qr_col = MagicMock()
     qr_col.find_one = AsyncMock(return_value=None)
@@ -66,15 +69,15 @@ async def test_qr_unenrolled_student_does_not_burn_nonce(monkeypatch):
     monkeypatch.setattr(qr_service, "consume_nonce", consume)
 
     with pytest.raises(HTTPException) as exc:
-        await qr_service.validate_qr_and_mark(
-            create_qr_token(str(course_id)), str(student_id)
-        )
+        await qr_service.validate_qr_and_mark(live_qr(str(course_id)), str(student_id))
     assert exc.value.status_code == 400
     consume.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_qr_already_confirmed_in_attendance_does_not_burn_nonce(monkeypatch):
+async def test_qr_already_confirmed_in_attendance_does_not_burn_nonce(
+    live_qr, monkeypatch
+):
     course_id = ObjectId()
     student_id = ObjectId()
     mock_db = MagicMock()
@@ -93,21 +96,23 @@ async def test_qr_already_confirmed_in_attendance_does_not_burn_nonce(monkeypatc
     monkeypatch.setattr(qr_service, "consume_nonce", consume)
 
     with pytest.raises(HTTPException) as exc:
-        await qr_service.validate_qr_and_mark(
-            create_qr_token(str(course_id)), str(student_id)
-        )
+        await qr_service.validate_qr_and_mark(live_qr(str(course_id)), str(student_id))
     assert exc.value.status_code == 409
     consume.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_qr_replay_rejected_when_nonce_already_consumed(monkeypatch):
+async def test_qr_replay_rejected_when_nonce_already_consumed(live_qr, monkeypatch):
     course_id = ObjectId()
     student_id = ObjectId()
     mock_db = MagicMock()
     mock_db.attendance.find_one = AsyncMock(return_value=None)
     mock_db.subjects.find_one = AsyncMock(
-        return_value={"_id": course_id, "students": [{"student_id": student_id}]}
+        return_value={
+            "_id": course_id,
+            "professor_ids": [live_qr.teacher],
+            "students": [{"student_id": student_id}],
+        }
     )
     qr_col = MagicMock()
     qr_col.find_one = AsyncMock(return_value=None)
@@ -120,21 +125,23 @@ async def test_qr_replay_rejected_when_nonce_already_consumed(monkeypatch):
     monkeypatch.setattr(qr_service, "record_marks", record_mock)
 
     with pytest.raises(HTTPException) as exc:
-        await qr_service.validate_qr_and_mark(
-            create_qr_token(str(course_id)), str(student_id)
-        )
+        await qr_service.validate_qr_and_mark(live_qr(str(course_id)), str(student_id))
     assert exc.value.status_code == 409
     record_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_qr_releases_nonce_when_transaction_fails(monkeypatch):
+async def test_qr_releases_nonce_when_transaction_fails(live_qr, monkeypatch):
     course_id = ObjectId()
     student_id = ObjectId()
     mock_db = MagicMock()
     mock_db.attendance.find_one = AsyncMock(return_value=None)
     mock_db.subjects.find_one = AsyncMock(
-        return_value={"_id": course_id, "students": [{"student_id": student_id}]}
+        return_value={
+            "_id": course_id,
+            "professor_ids": [live_qr.teacher],
+            "students": [{"student_id": student_id}],
+        }
     )
     qr_col = MagicMock()
     qr_col.find_one = AsyncMock(return_value=None)
@@ -150,9 +157,7 @@ async def test_qr_releases_nonce_when_transaction_fails(monkeypatch):
     )
 
     with pytest.raises(RuntimeError, match="txn aborted"):
-        await qr_service.validate_qr_and_mark(
-            create_qr_token(str(course_id)), str(student_id)
-        )
+        await qr_service.validate_qr_and_mark(live_qr(str(course_id)), str(student_id))
     release_mock.assert_awaited_once()
 
 
@@ -1176,50 +1181,36 @@ async def test_stop_and_save_session_serializes_concurrent_calls(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_handle_scan_qr_emits_nested_student_payload(monkeypatch):
-    """handle_scan_qr emits student_scanned with nested student.{id,name,roll}."""
-    from app.services import attendance_socket_service as sockets
-
+async def test_signed_qr_emits_nested_student_payload(monkeypatch, live_qr):
+    course_id = str(ObjectId())
+    live_qr(course_id, room="s_qr")
     student_oid = ObjectId()
-    subject_oid = ObjectId()
-    sockets.active_sessions.clear()
-    sockets.session_locations["s_qr"] = {
-        "lat": 10.0,
-        "lon": 20.0,
-        "subjectId": str(subject_oid),
-    }
-    sockets._socket_users["stud_sid"] = {"user_id": str(student_oid), "role": "student"}
-
-    class FakeSubjects:
-        async def find_one(self, query, *args, **kwargs):
-            return {"_id": subject_oid}
-
-    class FakeStudents:
-        async def find_one(self, query, *args, **kwargs):
-            return {"userId": student_oid, "name": "Alice", "roll": "CS101"}
-
-    class FakeDB:
-        subjects = FakeSubjects()
-        students = FakeStudents()
-
+    database = MagicMock()
+    database.students.find_one = AsyncMock(
+        return_value={"name": "Alice", "roll": "CS101"}
+    )
     emitted = []
 
     async def fake_emit(event, data, room=None):
         emitted.append((event, data, room))
 
-    monkeypatch.setattr(sockets, "db", FakeDB())
+    monkeypatch.setattr(qr_service, "db", database)
     monkeypatch.setattr(sockets.sio, "emit", fake_emit)
-
-    await sockets.handle_scan_qr(
-        "stud_sid",
+    await qr_service.notify_scan(
         {
-            "sessionId": "s_qr",
-            "studentId": str(student_oid),
-            "latitude": 10.0,
-            "longitude": 20.0,
+            "session_id": "s_qr",
+            "course_id": course_id,
+            "teacher_id": str(live_qr.teacher),
+            "marked_at": "2026-04-02T10:00:00Z",
+            "location": {"lat": 10, "lng": 20},
+            "proxy_suspected": False,
+            "distance": 0,
         },
+        student_oid,
+        "test:1",
     )
-
+    assert emitted[0][2] == "s_qr"
+    assert emitted[0][1]["generation"] == "test:1"
     scanned_events = [d for ev, d, _ in emitted if ev == "student_scanned"]
     assert len(scanned_events) == 1
     payload = scanned_events[0]

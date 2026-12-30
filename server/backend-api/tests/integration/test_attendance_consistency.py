@@ -14,9 +14,31 @@ pytestmark = pytest.mark.asyncio
 
 
 @pytest_asyncio.fixture
-async def roster(db, login_teacher, student_token_header):
+async def roster(db, login_teacher, student_token_header, live_qr, monkeypatch):
+    from app.services import qr_service
+
+    monkeypatch.setattr(qr_service, "qr_attendance_col", db.qr_attendance)
+    from app.services.attendance_device_service import ACTIVE, credential_id_hash
+
     teacher, subject, student = ObjectId(), ObjectId(), ObjectId()
-    await db.users.insert_one({"_id": student, "role": "student", "name": "Sam"})
+    live_qr(subject, owner=teacher)
+    cred_id = "roster-qr-cred"
+    await db.users.insert_one(
+        {
+            "_id": student,
+            "role": "student",
+            "name": "Sam",
+            "webauthn_credentials": [{"credential_id": cred_id, "status": ACTIVE}],
+        }
+    )
+    await db.attendance_device_credentials.insert_one(
+        {
+            "user_id": student,
+            "credential_id": cred_id,
+            "credential_id_hash": credential_id_hash(cred_id),
+            "status": ACTIVE,
+        }
+    )
     await db.students.insert_one({"userId": student, "subjects": [subject]})
     await db.subjects.insert_one(
         {
@@ -48,20 +70,52 @@ async def confirm(client, roster, present, day=None):
     assert response.status_code == 200, response.text
 
 
-async def scan(client, roster):
-    subject, _, _, headers = roster
-    return await client.post(
-        "/attendance/mark-qr",
-        headers=headers,
-        json={
-            "subjectId": str(subject),
-            "date": datetime.now(timezone.utc).isoformat(),
-            "sessionId": "class",
-            "token": "fixture",
-            "latitude": 0,
-            "longitude": 0,
+async def scan(client, roster, *, signed=False):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, patch
+
+    subject, _, teacher, headers = roster
+    generated = await client.get(
+        "/qr/generate",
+        headers=teacher,
+        params={
+            "course_id": str(subject),
+            "session_id": "class",
+            "generation": "test:1",
         },
     )
+    assert generated.status_code == 200, generated.text
+    token = generated.json()["qr_token"]
+    with (
+        patch(
+            "app.api.routes.attendance.parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="roster-qr-cred"),
+        ),
+        patch("app.api.routes.attendance.verify_auth_response", new_callable=AsyncMock),
+    ):
+        if signed:
+            return await client.post(
+                "/attendance/qr-mark",
+                headers=headers,
+                json={
+                    "qr_token": token,
+                    "location": {"lat": 0, "lng": 0},
+                    "webauthn_credential": {"id": "roster-qr-cred"},
+                },
+            )
+        return await client.post(
+            "/attendance/mark-qr",
+            headers=headers,
+            json={
+                "subjectId": str(subject),
+                "date": datetime.now(timezone.utc).isoformat(),
+                "sessionId": "class",
+                "token": token,
+                "latitude": 0,
+                "longitude": 0,
+                "webauthn_credential": {"id": "roster-qr-cred"},
+            },
+        )
 
 
 async def check_totals(client, db, roster, present, total=1):
@@ -122,16 +176,9 @@ async def test_signed_qr_and_socket_do_not_override_teacher(
     client, db, roster, monkeypatch
 ):
     from app.services import attendance_socket_service as sockets
-    from app.services import qr_service
-    from app.utils.qr_token import create_qr_token
 
-    subject, student, _, headers = roster
-    monkeypatch.setattr(qr_service, "qr_attendance_col", db.qr_attendance)
-    response = await client.post(
-        "/attendance/qr-mark",
-        headers=headers,
-        json={"student_id": str(student), "qr_token": create_qr_token(str(subject))},
-    )
+    subject, student, _, _ = roster
+    response = await scan(client, roster, signed=True)
     assert response.status_code == 200, response.text
     await check_totals(client, db, roster, 1)
     await confirm(client, roster, False)

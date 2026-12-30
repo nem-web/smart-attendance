@@ -8,6 +8,32 @@ from pymongo import ReturnDocument, UpdateOne
 from app.services.attendance_daily import save_daily_summary
 
 
+def is_subject_teacher(subject: dict | None, user_id) -> bool:
+    """Return True if user_id matches the subject's teacher_id or professor_ids."""
+    if not isinstance(subject, dict) or user_id is None:
+        return False
+    normalized_user_id = str(user_id).strip()
+    if not normalized_user_id:
+        return False
+
+    allowed_teachers: set[str] = set()
+    professor_ids = subject.get("professor_ids")
+    if isinstance(professor_ids, (list, tuple, set)):
+        for pid in professor_ids:
+            if pid is not None:
+                normalized_pid = str(pid).strip()
+                if normalized_pid:
+                    allowed_teachers.add(normalized_pid)
+
+    teacher_id = subject.get("teacher_id")
+    if teacher_id is not None:
+        normalized_teacher_id = str(teacher_id).strip()
+        if normalized_teacher_id:
+            allowed_teachers.add(normalized_teacher_id)
+
+    return normalized_user_id in allowed_teachers
+
+
 def mark_id(subject, student, day):
     return f"day:{subject}:{student}:{day}"
 
@@ -60,6 +86,7 @@ async def record_marks(
     method="confirm",
     qr_receipt=None,
     scan_audit=None,
+    preserve_existing_present: bool = False,
 ):
     """Only an authorized confirmation can change an existing mark."""
     if not marks:
@@ -77,6 +104,11 @@ async def record_marks(
         )
         if course is None:
             raise HTTPException(404, "Subject not found")
+        # Verify ownership again against the same snapshot as the roster and mark.
+        if qr_receipt is not None and not is_subject_teacher(
+            course, qr_receipt.get("teacher_id")
+        ):
+            raise HTTPException(403, "Teacher no longer owns this course")
         if teacher is not None and str(teacher) not in {
             str(pid) for pid in course.get("professor_ids", [])
         }:
@@ -108,6 +140,8 @@ async def record_marks(
             att = entry.get("attendance", {})
             old = by_user.get(student)
             previous = old["present"] if old else previous_mark(entry, day)
+            if preserve_existing_present and not present and previous is True:
+                continue
             if previous is not None and teacher is None:
                 if method == "socket":
                     continue

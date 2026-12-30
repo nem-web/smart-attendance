@@ -34,13 +34,16 @@ if not QR_JWT_SECRET:
 QR_TOKEN_TTL_SECONDS: int = int(os.getenv("QR_TOKEN_TTL_SECONDS", "10"))
 
 
-def create_qr_token(course_id: str) -> str:
+def create_qr_token(
+    course_id: str, teacher_id: str, session_id: str, generation: str
+) -> str:
     """
     Build a signed JWT that will be rendered as a QR code.
 
     Payload fields
     ──────────────
     course_id : str   — identifies which course this QR is for.
+    teacher_id, session_id, generation — bind the code to one live class.
     timestamp : int   — server-generated UNIX time in **milliseconds**.
     nonce     : str   — 32-byte cryptographically-random hex string.
     iat       : int   — standard "issued at" (seconds).
@@ -50,11 +53,14 @@ def create_qr_token(course_id: str) -> str:
     The spec explicitly requires UNIX ms.  We also set `exp` (in seconds)
     so that PyJWT's built-in expiry check serves as a hard ceiling.
     """
-    now_s = int(time.time())
     now_ms = int(time.time() * 1000)
+    now_s = now_ms // 1000
 
     payload = {
         "course_id": course_id,
+        "teacher_id": teacher_id,
+        "session_id": session_id,
+        "generation": generation,
         "timestamp": now_ms,  # UNIX ms — spec requirement
         "nonce": secrets.token_hex(32),  # 256-bit random
         "iat": now_s,
@@ -62,7 +68,6 @@ def create_qr_token(course_id: str) -> str:
     }
 
     token = jwt.encode(payload, QR_JWT_SECRET, algorithm=QR_JWT_ALGORITHM)
-    logger.debug("QR token issued for course=%s, nonce=%s", course_id, payload["nonce"])
     return token
 
 
@@ -80,7 +85,16 @@ def decode_qr_token(token: str) -> dict:
         QR_JWT_SECRET,
         algorithms=[QR_JWT_ALGORITHM],
         options={
-            "require": ["course_id", "timestamp", "nonce", "exp", "iat"],
+            "require": [
+                "course_id",
+                "teacher_id",
+                "session_id",
+                "generation",
+                "timestamp",
+                "nonce",
+                "exp",
+                "iat",
+            ],
         },
     )
     return payload

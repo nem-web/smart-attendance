@@ -655,6 +655,13 @@ export default function Messaging() {
                           {result.failed > 0 && (
                             <div className="text-[var(--danger)]">✗ {t('messaging.summary.failed')}: {result.failed}</div>
                           )}
+                          {result.details
+                          ?.filter((d) => d.status === "failed")
+                            .map((d) => (
+                            <div key={d.email} className="text-[var(--danger)] break-words">
+                              {d.email}: {d.error}
+                            </div>
+                          ))}
                         </div>
                       </div>
                     </div>
