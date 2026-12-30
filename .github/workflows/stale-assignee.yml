@@ -28,7 +28,7 @@ jobs:
         with:
           script: |
             const REMIND_AFTER_DAYS = 2;   // quiet this long: send a reminder
-            const UNASSIGN_AFTER_DAYS = 3; // no reply this long after it: unassign
+            const UNASSIGN_AFTER_DAYS = 1; // no reply this long after it: unassign
 
             const { owner, repo } = context.repo;
             const dryRun = process.env.DRY_RUN === 'true';
