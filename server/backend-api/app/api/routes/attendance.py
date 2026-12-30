@@ -439,8 +439,46 @@ async def mark_attendance_qr(
         user_doc = await db.users.find_one({"_id": user_id})
         if not user_doc:
             raise HTTPException(status_code=404, detail="Student not found")
+    except HTTPException:
+        raise
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid user ID")
+
+    student_oid = user_id
+    subject_id = payload.subjectId
+
+    if not ObjectId.is_valid(subject_id):
+        raise HTTPException(status_code=400, detail="Invalid subject ID")
+
+    subject_oid = ObjectId(subject_id)
+
+    # Validate that the QR code was made today, in the school's time zone
+    from datetime import datetime, timezone
+
+    try:
+        qr_date = datetime.fromisoformat(payload.date.replace("Z", "+00:00"))
+        today = school_today()
+        if qr_date.tzinfo:
+            qr_date = qr_date.astimezone(school_now().tzinfo)
+
+        if qr_date.date() != today:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Expired Session: QR code is not from today. "
+                    "Please scan a fresh QR code."
+                ),
+            )
+    except HTTPException:
+        raise
+    except (ValueError, AttributeError) as e:
+        raise HTTPException(status_code=400, detail=f"Invalid date format: {str(e)}")
+
+    # 1. Fetch Subject & Location before biometric proof so malformed/missing
+    # targets return 400/404 fast.
+    subject = await db.subjects.find_one({"_id": subject_oid})
+    if not subject:
+        raise HTTPException(status_code=404, detail="Subject not found")
 
     # -------------------------------------------------------------------------
     # Registered Attendance Device Proof (WebAuthn) - Required for QR attendance
@@ -488,39 +526,6 @@ async def mark_attendance_qr(
         raise HTTPException(
             status_code=400, detail=f"Biometric verification failed: {str(e)}"
         )
-
-    student_oid = user_id
-    subject_id = payload.subjectId
-
-    if not ObjectId.is_valid(subject_id):
-        raise HTTPException(status_code=400, detail="Invalid subject ID")
-
-    subject_oid = ObjectId(subject_id)
-
-    # Validate that the QR code was made today, in the school's time zone
-    from datetime import datetime, timezone
-
-    try:
-        qr_date = datetime.fromisoformat(payload.date.replace("Z", "+00:00"))
-        today = school_today()
-        if qr_date.tzinfo:
-            qr_date = qr_date.astimezone(school_now().tzinfo)
-
-        if qr_date.date() != today:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    "Expired Session: QR code is not from today. "
-                    "Please scan a fresh QR code."
-                ),
-            )
-    except (ValueError, AttributeError) as e:
-        raise HTTPException(status_code=400, detail=f"Invalid date format: {str(e)}")
-
-    # 1. Fetch Subject & Location
-    subject = await db.subjects.find_one({"_id": subject_oid})
-    if not subject:
-        raise HTTPException(status_code=404, detail="Subject not found")
 
     # 2. Geofencing Check
     is_proxy_suspected = False
