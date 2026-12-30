@@ -278,50 +278,9 @@ async def login(request: Request, response: Response, payload: LoginRequest):
     if not user.get("is_verified", False):
         raise HTTPException(status_code=403, detail="Please verify your email first..")
 
-    # 4. DEVICE IDENTIFICATION & GENERATION
-    device_id = request.headers.get("X-Device-ID")
-
-    # If the frontend didn't send a device ID, generate one now.
-    if not device_id:
-        device_id = str(uuid.uuid4())
-        logger.info(f"No device ID provided. Generated new device ID: {device_id}")
-
-    update_trusted_device = False
-
-    # 5. DEVICE BINDING WITH 1-HOUR COOLDOWN CHECK - ONLY FOR STUDENTS
-    if user["role"] == "student":
-        trusted_device_id = user.get("trusted_device_id")
-
-        if not trusted_device_id:
-            # Condition 1: First login ever -> Allow & Bind
-            update_trusted_device = True
-
-        elif trusted_device_id != device_id:
-            # Condition 3: Mismatch! Check the 1-hour cooldown
-            last_logout_time = user.get("last_logout_time")
-
-            if last_logout_time:
-                # Ensure timezone awareness for comparison
-                if last_logout_time.tzinfo is None:
-                    last_logout_time = last_logout_time.replace(tzinfo=timezone.utc)
-
-                time_since_logout = datetime.now(timezone.utc) - last_logout_time
-
-                # If they logged out less than 1 hour ago -> Trigger OTP Modal
-                if time_since_logout < timedelta(hours=1):
-                    # We pass the newly generated/provided device_id in the error detail
-                    # so the frontend knows which device ID to request the OTP for.
-                    raise HTTPException(
-                        status_code=403,
-                        detail={
-                            "message": "DEVICE_BINDING_REQUIRED",
-                            "device_id": device_id,
-                        },
-                    )
-
-            # If we get here: They logged out > 1 hour ago or never logged out.
-            # Bypass OTP and mark the new device to be updated.
-            update_trusted_device = True
+    # 4. General login does not enforce QR-specific device binding.
+    # Students can log in from any permitted device (e.g. laptop or phone).
+    device_id = request.headers.get("X-Device-ID") or str(uuid.uuid4())
 
     # 6. Generate session ID and tokens
     session_id = generate_session_id()
@@ -353,9 +312,6 @@ async def login(request: Request, response: Response, payload: LoginRequest):
         "current_active_session": hash_session_id(session_id),
         "session_created_at": datetime.now(timezone.utc),
     }
-
-    if user["role"] == "student" and update_trusted_device:
-        update_data["trusted_device_id"] = device_id
 
     await db.users.update_one(
         {"_id": user["_id"]},

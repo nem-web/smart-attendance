@@ -1,6 +1,7 @@
 """Attendance must be saved and read under the school's date, not the server's."""
 
 from datetime import date, datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -93,14 +94,29 @@ async def mark_qr(db, qr_date, log=None):
         token="token",
         latitude=0,
         longitude=0,
+        webauthn_credential={"id": "cred-1"},
     )
     with (
         patch.object(attendance, "db", db),
         patch.object(attendance, "record_marks", log or AsyncMock()),
         patch.object(attendance, "sio", MagicMock(emit=AsyncMock())),
+        patch.object(
+            attendance,
+            "parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="cred-1"),
+        ),
+        patch(
+            "app.services.attendance_device_service.is_registry_active",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch.object(attendance, "verify_auth_response", AsyncMock()),
     ):
         await attendance.mark_attendance_qr.__wrapped__(
-            payload, MagicMock(), MagicMock(), {"id": str(STUDENT), "role": "student"}
+            payload,
+            MagicMock(headers={}),
+            MagicMock(),
+            {"id": str(STUDENT), "role": "student"},
         )
 
 
@@ -118,14 +134,29 @@ async def test_qr_attendance_is_saved_under_the_school_date():
         token="token",
         latitude=0,
         longitude=0,
+        webauthn_credential={"id": "cred-1"},
     )
     with (
         patch.object(attendance, "db", db),
         patch.object(attendance, "record_marks", write),
         patch.object(attendance, "sio", MagicMock(emit=AsyncMock())),
+        patch.object(
+            attendance,
+            "parse_authentication_credential_json",
+            return_value=SimpleNamespace(id="cred-1"),
+        ),
+        patch(
+            "app.services.attendance_device_service.is_registry_active",
+            new_callable=AsyncMock,
+            return_value=True,
+        ),
+        patch.object(attendance, "verify_auth_response", AsyncMock()),
     ):
         await attendance.mark_attendance_qr.__wrapped__(
-            payload, MagicMock(), MagicMock(), {"id": str(STUDENT), "role": "student"}
+            payload,
+            MagicMock(headers={}),
+            MagicMock(),
+            {"id": str(STUDENT), "role": "student"},
         )
 
     write.assert_awaited_once_with(

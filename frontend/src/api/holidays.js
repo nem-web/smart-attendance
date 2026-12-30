@@ -28,3 +28,35 @@ export const deleteHoliday = async (id) => {
   const res = await api.delete(`/schedule/holidays/${id}`);
   return res.data;
 };
+
+/**
+ * Fetch saved opt-in holiday calendar configuration.
+ */
+export const getHolidayCalendarConfig = async () => {
+  const res = await api.get("/schedule/holidays/calendar-config");
+  return res.data;
+};
+
+/**
+ * Save opt-in holiday calendar configuration (region, academic year, timezone).
+ */
+export const saveHolidayCalendarConfig = async (data) => {
+  const res = await api.put("/schedule/holidays/calendar-config", data);
+  return res.data;
+};
+
+/**
+ * Preview candidate public holidays without persisting them.
+ */
+export const previewHolidayCalendar = async (data) => {
+  const res = await api.post("/schedule/holidays/calendar-preview", data);
+  return res.data;
+};
+
+/**
+ * Persist teacher-approved candidate holidays with provenance.
+ */
+export const importHolidayCalendar = async (data) => {
+  const res = await api.post("/schedule/holidays/calendar-import", data);
+  return res.data;
+};
