@@ -50,10 +50,12 @@ class _Cursor:
     def __init__(self, docs):
         self._docs = iter(docs)
 
-    def sort(self, key, direction):
-        self._docs = iter(
-            sorted(self._docs, key=lambda d: d.get(key), reverse=direction < 0)
-        )
+    def sort(self, key, direction=None):
+        docs = list(self._docs)
+        keys = [(key, direction)] if isinstance(key, str) else key
+        for field, order in reversed(keys):
+            docs.sort(key=lambda d: d.get(field), reverse=order < 0)
+        self._docs = iter(docs)
         return self
 
     def __aiter__(self):
