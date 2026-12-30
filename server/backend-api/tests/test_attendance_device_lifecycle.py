@@ -7,6 +7,7 @@ real index enforcement rather than mocked success paths.
 """
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import mongomock
@@ -27,10 +28,12 @@ class _Cursor:
     def __init__(self, docs):
         self._docs = iter(docs)
 
-    def sort(self, key, direction):
-        self._docs = iter(
-            sorted(self._docs, key=lambda d: d.get(key), reverse=direction < 0)
-        )
+    def sort(self, key, direction=None):
+        docs = list(self._docs)
+        keys = [(key, direction)] if isinstance(key, str) else key
+        for field, order in reversed(keys):
+            docs.sort(key=lambda d: d.get(field), reverse=order < 0)
+        self._docs = iter(docs)
         return self
 
     def __aiter__(self):
@@ -173,9 +176,13 @@ async def test_concurrent_enrollments_leave_exactly_one_active():
 
 
 @pytest.mark.asyncio
-async def test_revocation_requires_recovery_and_is_audited():
+async def test_revocation_requires_recovery_and_is_audited(monkeypatch):
     db = _Db()
     user = _user(db)
+    monkeypatch.setattr(
+        "app.services.attendance_device_service._now",
+        lambda: datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
     await enroll_or_replace(db, user, _verification())
     with pytest.raises(RecoveryVerificationRequired):
         await revoke_active(db, user)
