@@ -1,5 +1,5 @@
 import logging
-
+import re
 import httpx
 
 from .config import brevo_settings
@@ -31,18 +31,18 @@ class BrevoEmailService:
         """
         Send a single transactional email via the Brevo SMTP API.
 
-        Args:
-            to_email: Recipient email address.
-            subject: Email subject line.
-            html_content: HTML body of the email.
-
         Raises:
-            httpx.HTTPError: If the request fails or returns non-2xx status.
+            httpx.HTTPError: If config is missing or the request fails.
         """
+        if not brevo_settings.BREVO_API_KEY or not brevo_settings.BREVO_SENDER_EMAIL:
+            raise httpx.HTTPError(
+                "Email is not configured: check BREVO_API_KEY and BREVO_SENDER_EMAIL"
+            )
+
         payload = {
             "sender": {
                 "email": brevo_settings.BREVO_SENDER_EMAIL,
-                "name": brevo_settings.BREVO_SENDER_NAME,
+                "name": brevo_settings.BREVO_SENDER_NAME or "Smart Attendance",
             },
             "to": [{"email": to_email}],
             "subject": subject,
@@ -54,8 +54,19 @@ class BrevoEmailService:
         }
         async with httpx.AsyncClient(timeout=20.0) as client:
             response = await client.post(BREVO_URL, json=payload, headers=headers)
-            response.raise_for_status()
 
+        if not response.is_success:
+            try:
+                body = response.json()
+                reason = f"{body.get('code')}: {body.get('message')}"
+            except (ValueError, AttributeError):
+                reason = "unknown error"
+            reason = re.sub(r"\S+@\S+", "[email]", reason)
+            raise httpx.HTTPStatusError(
+                f"Brevo {response.status_code} - {reason}",
+                request=response.request,
+                response=response,
+            )
     @staticmethod
     async def send_otp_email(to_email: str, user_name: str, otp: str) -> None:
         """
