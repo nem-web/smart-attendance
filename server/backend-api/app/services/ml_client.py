@@ -1,4 +1,5 @@
 import httpx
+import structlog
 from typing import Optional, List, Dict, Any
 
 from app.core.config import (
@@ -7,7 +8,64 @@ from app.core.config import (
     ML_SERVICE_TIMEOUT,
     ML_SERVICE_URL,
 )
+from app.db.mongo import db
 from app.middleware.correlation import get_security_correlation_id
+from app.schemas.attendance_security_event import (
+    MLEndpointId,
+    SecurityActorType,
+    SecurityEventCategory,
+    SecurityEventCreate,
+    SecurityEventMetadata,
+    SecurityEventOutcome,
+    SecurityEventType,
+    SecurityReasonCode,
+)
+from app.services.security_audit import SecurityAuditError, append_security_event
+
+logger = structlog.get_logger(__name__)
+
+_ENDPOINT_MAP = {
+    "/api/ml/encode-face": MLEndpointId.ENCODE_FACE,
+    "/api/ml/detect-faces": MLEndpointId.DETECT_FACES,
+    "/api/ml/batch-match": MLEndpointId.BATCH_MATCH,
+}
+
+
+def _resolve_ml_endpoint(endpoint: str) -> Optional[MLEndpointId]:
+    return _ENDPOINT_MAP.get(endpoint)
+
+
+async def _emit_ml_security_event(
+    *,
+    event_type: SecurityEventType,
+    reason_code: SecurityReasonCode,
+    endpoint: str,
+    http_status: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+) -> None:
+    """Best-effort emission of ML technical-failure events; never masks ML errors."""
+    try:
+        payload = SecurityEventCreate(
+            event_type=event_type,
+            category=SecurityEventCategory.TECHNICAL_FAILURE,
+            outcome_status=SecurityEventOutcome.FAILED,
+            reason_code=reason_code,
+            source="ml_client",
+            actor_type=SecurityActorType.SYSTEM,
+            metadata=SecurityEventMetadata(
+                ml_endpoint=_resolve_ml_endpoint(endpoint),
+                http_status=http_status,
+                timeout_ms=timeout_ms,
+            ),
+        )
+        await append_security_event(db, payload)
+    except (SecurityAuditError, Exception) as exc:
+        logger.warning(
+            "ml_security_audit_failed",
+            event_type=event_type.value,
+            reason_code=reason_code.value,
+            error_type=type(exc).__name__,
+        )
 
 
 class MLClient:
@@ -54,7 +112,15 @@ class MLClient:
         """
         Make HTTP request to ML service with retry logic
         """
-        self._ensure_ml_api_key_configured()
+        try:
+            self._ensure_ml_api_key_configured()
+        except RuntimeError:
+            await _emit_ml_security_event(
+                event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
+                reason_code=SecurityReasonCode.ML_API_KEY_MISSING,
+                endpoint=endpoint,
+            )
+            raise
 
         try:
             headers: Dict[str, str] = {}
@@ -76,9 +142,31 @@ class MLClient:
                 return await self._make_request(
                     method, endpoint, json_data, retries + 1
                 )
+            bounded_timeout_ms = max(1, min(300000, int(float(self.timeout) * 1000)))
+            await _emit_ml_security_event(
+                event_type=SecurityEventType.ML_TIMEOUT,
+                reason_code=SecurityReasonCode.ML_TIMEOUT,
+                endpoint=endpoint,
+                timeout_ms=bounded_timeout_ms,
+            )
             raise Exception(f"ML Service timeout after {self.max_retries} retries")
 
         except httpx.HTTPStatusError as e:
+            status_code = e.response.status_code
+            if status_code in (502, 503, 504):
+                await _emit_ml_security_event(
+                    event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
+                    reason_code=SecurityReasonCode.ML_UNAVAILABLE,
+                    endpoint=endpoint,
+                    http_status=status_code,
+                )
+            elif status_code >= 500:
+                await _emit_ml_security_event(
+                    event_type=SecurityEventType.ML_INFERENCE_FAILED,
+                    reason_code=SecurityReasonCode.ML_INFERENCE_ERROR,
+                    endpoint=endpoint,
+                    http_status=status_code,
+                )
             raise Exception(
                 f"ML Service error: {e.response.status_code} - {e.response.text}"
             )
@@ -88,6 +176,11 @@ class MLClient:
                 return await self._make_request(
                     method, endpoint, json_data, retries + 1
                 )
+            await _emit_ml_security_event(
+                event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
+                reason_code=SecurityReasonCode.ML_UNAVAILABLE,
+                endpoint=endpoint,
+            )
             raise Exception(f"ML Service communication error: {str(e)}")
 
     async def encode_face(
