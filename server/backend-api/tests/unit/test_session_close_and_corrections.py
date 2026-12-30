@@ -1,5 +1,4 @@
 import asyncio
-from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -173,14 +172,26 @@ async def test_attendance_daily_uses_latest_audit_event_per_student_day():
             {
                 "subjectId": subject_id,
                 "date": day,
-                "updatedAt": "2026-04-02T09:00:00Z",
-                "students": [{"studentId": student_id, "present": False}],
+                "updatedAt": "2026-04-02T11:00:00Z",
+                "students": [
+                    {
+                        "studentId": student_id,
+                        "present": False,
+                        "scanTime": "2026-04-02T09:00:00Z",
+                    }
+                ],
             },
             {
                 "subjectId": subject_id,
                 "date": day,
-                "updatedAt": "2026-04-02T10:00:00Z",
-                "students": [{"studentId": student_id, "present": True}],
+                "updatedAt": "2026-04-02T08:00:00Z",
+                "students": [
+                    {
+                        "studentId": student_id,
+                        "present": True,
+                        "scanTime": "2026-04-02T10:00:00Z",
+                    }
+                ],
             },
         ]
     )
@@ -209,7 +220,12 @@ async def test_reconcile_ignores_superseded_marked_when_canonical_exists():
         return_value={
             "_id": subject_id,
             "name": "CS101",
-            "students": [{"student_id": student_id, "attendance": {"present": 1, "absent": 0, "total": 1}}],
+            "students": [
+                {
+                    "student_id": student_id,
+                    "attendance": {"present": 1, "absent": 0, "total": 1},
+                }
+            ],
         }
     )
     mock_db.attendance.find.return_value = empty_async_iter(
@@ -250,3 +266,57 @@ async def test_reconcile_ignores_superseded_marked_when_canonical_exists():
 
     res = await reconcile(mock_db, subject_id, apply=False)
     assert res["conflicts"] == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_scans_behind_flush_deduplicate_without_duplicate_pending():
+    session_id = "sess-race-1"
+    subject_id = ObjectId()
+    student_id = str(ObjectId())
+
+    sock.session_locations.clear()
+    sock.active_sessions.clear()
+    sock._closing_sessions.clear()
+    sock._socket_users.clear()
+
+    sock.session_locations[session_id] = {
+        "lat": 10.0,
+        "lon": 20.0,
+        "subjectId": str(subject_id),
+        "teacher_id": str(ObjectId()),
+    }
+    sock.active_sessions[session_id] = []
+    sock._socket_users["sid-a"] = {"user_id": student_id, "role": "student"}
+    sock._socket_users["sid-b"] = {"user_id": student_id, "role": "student"}
+
+    mock_subjects = MagicMock()
+    mock_subjects.find_one = AsyncMock(return_value={"_id": subject_id})
+    mock_students = MagicMock()
+    mock_students.find_one = AsyncMock(return_value={"name": "Stu", "roll": "1"})
+
+    payload = {
+        "sessionId": session_id,
+        "studentId": student_id,
+        "latitude": 10.0,
+        "longitude": 20.0,
+        "timestamp": "2026-04-02T10:00:00Z",
+    }
+
+    with (
+        patch.object(sock.db, "subjects", mock_subjects),
+        patch.object(sock.db, "students", mock_students),
+        patch.object(sock.sio, "emit", new=AsyncMock()) as emit,
+    ):
+        async with sock._acquire_session_lock(session_id):
+            t1 = asyncio.create_task(sock.handle_scan_qr("sid-a", dict(payload)))
+            t2 = asyncio.create_task(sock.handle_scan_qr("sid-b", dict(payload)))
+            await asyncio.sleep(0.05)
+        await asyncio.gather(t1, t2)
+
+    assert len(sock.active_sessions[session_id]) == 1
+    statuses = [
+        call.args[1]["status"]
+        for call in emit.await_args_list
+        if call.args and call.args[0] == "student_scanned"
+    ]
+    assert sorted(statuses) == ["Duplicate", "Present"]

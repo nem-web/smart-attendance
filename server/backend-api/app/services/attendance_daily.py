@@ -196,8 +196,9 @@ async def apply_date_range(
         marked_days.add(day)
 
     # 3. Unexpired attendance_logs for any remaining missing (student, day) entries.
-    # Resolve the latest audit event per (student, day) before applying source precedence.
-    # Never infer absent status solely because a student is missing from a partial log.
+    # Resolve the latest audit event per (student, day) before applying source
+    # precedence. Never infer absent status solely because a student is missing from
+    # a partial log.
     log_days: set[str] = set()
     log_latest: dict[tuple, tuple[str, int, bool]] = {}
     seq = 0
@@ -213,7 +214,7 @@ async def apply_date_range(
             sid = scan.get("studentId")
             if sid is None:
                 continue
-            scan_ts = str(scan.get("timestamp") or log_ts)
+            scan_ts = str(scan.get("scanTime") or log_ts)
             is_present = not (bool(scan.get("isProxy")) or scan.get("present") is False)
             key = (sid, day)
             prev = log_latest.get(key)

@@ -339,29 +339,19 @@ async def handle_scan_qr(sid, data):
         except Exception as e:
             logger.error(f"Error calculating distance: {e}")
 
-    # 2. Deduplication (Simple check in current buffer)
+    # 2. Deduplication and buffer append under session lock
     school_day = school_today().isoformat()
-    already_scanned = any(
-        s["studentId"] == student_id and s.get("schoolDay") == school_day
-        for s in active_sessions.get(session_id, [])
-    )
-
-    scan_status = "Proxy" if is_proxy else "Present"
-    if already_scanned:
-        scan_status = "Duplicate"
-
     scan_data = {
         "studentId": student_id,
         "timestamp": timestamp,
         "schoolDay": school_day,
         "location": {"lat": lat, "lon": lon},
-        "status": scan_status,
+        "status": "Proxy" if is_proxy else "Present",
         "distance": proxy_distance,
         "isProxy": is_proxy,
         "subjectId": subject_id,  # Needed for persistence
     }
 
-    # 3. Add to Buffer under session lock so close/flush stops intake atomically
     async with _acquire_session_lock(session_id):
         if session_id in _closing_sessions or session_id not in session_locations:
             await sio.emit(
@@ -372,7 +362,13 @@ async def handle_scan_qr(sid, data):
         if session_id not in active_sessions:
             active_sessions[session_id] = []
 
-        if not already_scanned:
+        already_scanned = any(
+            s["studentId"] == student_id and s.get("schoolDay") == school_day
+            for s in active_sessions[session_id]
+        )
+        if already_scanned:
+            scan_data["status"] = "Duplicate"
+        else:
             active_sessions[session_id].append(scan_data)
 
     # 4. Emit event to room (Teacher receives this)

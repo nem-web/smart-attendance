@@ -40,7 +40,8 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
             key = (student, day)
             if key in existing:
                 # Canonical period=0 records are authoritative; never overwrite them.
-                # Audit logs and legacy marked arrays may contain earlier superseded state.
+                # Audit logs and legacy marked arrays may contain earlier
+                # superseded state.
                 if (
                     source not in ("attendance_logs", "attendance_daily.marked")
                     and evidence[key] != present
