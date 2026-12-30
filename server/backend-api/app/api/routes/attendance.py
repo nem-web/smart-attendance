@@ -27,14 +27,14 @@ from app.db.mongo import db
 from app.services.attendance_ledger import record_marks
 from app.services.ml_client import ml_client
 from app.schemas.attendance import AttendanceConfirm
-from app.utils.geo import calculate_distance
+from app.services.qr_service import validate_qr_and_mark
 from app.schemas.attendance import QRAttendanceRequest
 from app.core.security import get_current_user
 from app.utils.jwt_token import decode_jwt
 from app.utils.school_time import school_now, school_today
 from fastapi import Depends
 
-from app.services.attendance_socket_service import stop_and_save_session, sio
+from app.services.attendance_socket_service import stop_and_save_session
 
 # Import WebAuthn verification
 from app.services.webauthn_service import verify_auth_response, get_rp_id
@@ -419,32 +419,10 @@ async def mark_attendance_qr(
     response: Response,
     current_user: dict = Depends(get_current_user),
 ):
-    """
-    Mark attendance via QR code with geofencing check and date validation.
-
-    Validates:
-    - subjectId exists
-    - date is today (prevents scanning old screenshots)
-    - token is valid
-    - student location within allowed radius
-
-    Commit a durable daily mark before notifying the live session.
-    """
+    """Compatibility endpoint: legacy fields cannot authorize an unsigned scan."""
     if current_user["role"] != "student":
-        raise HTTPException(status_code=403, detail="Only students can mark attendance")
+        raise HTTPException(403, "Only students can mark attendance")
 
-    # Fetch full user document for biometrics
-    try:
-        user_id = ObjectId(current_user["id"])
-        user_doc = await db.users.find_one({"_id": user_id})
-        if not user_doc:
-            raise HTTPException(status_code=404, detail="Student not found")
-    except HTTPException:
-        raise
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid user ID")
-
-    student_oid = user_id
     subject_id = payload.subjectId
 
     if not ObjectId.is_valid(subject_id):
@@ -453,7 +431,7 @@ async def mark_attendance_qr(
     subject_oid = ObjectId(subject_id)
 
     # Validate that the QR code was made today, in the school's time zone
-    from datetime import datetime, timezone
+    from datetime import datetime
 
     try:
         qr_date = datetime.fromisoformat(payload.date.replace("Z", "+00:00"))
@@ -480,12 +458,40 @@ async def mark_attendance_qr(
     if not subject:
         raise HTTPException(status_code=404, detail="Subject not found")
 
+    await verify_qr_device(current_user, payload.webauthn_credential, request)
+    record = await validate_qr_and_mark(
+        payload.token,
+        current_user["id"],
+        location={"lat": payload.latitude, "lng": payload.longitude},
+        expected_course=subject_id,
+        expected_session=payload.sessionId,
+    )
+    return {
+        "message": "Attendance marked successfully",
+        "proxy_suspected": record["proxy_suspected"],
+        "distance": record["distance"],
+    }
+
+
+async def verify_qr_device(current_user, credential, request):
+    """Require the active attendance device on both HTTP entry points."""
+    # Fetch full user document for biometrics
+    try:
+        user_id = ObjectId(current_user["id"])
+        user_doc = await db.users.find_one({"_id": user_id})
+        if not user_doc:
+            raise HTTPException(status_code=404, detail="Student not found")
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid user ID")
+
     # -------------------------------------------------------------------------
     # Registered Attendance Device Proof (WebAuthn) - Required for QR attendance
     # -------------------------------------------------------------------------
     from app.services import attendance_device_service
 
-    if not payload.webauthn_credential:
+    if not credential:
         active_cred = await attendance_device_service.get_active_credential(db, user_id)
         if active_cred or (
             user_doc.get("webauthn_credentials")
@@ -505,9 +511,7 @@ async def mark_attendance_qr(
     origin = request.headers.get("origin")
     rp_id = get_rp_id(origin)
     try:
-        credential_model = parse_authentication_credential_json(
-            payload.webauthn_credential
-        )
+        credential_model = parse_authentication_credential_json(credential)
         if not await attendance_device_service.is_registry_active(
             db, user_id, credential_model.id
         ):
@@ -526,110 +530,6 @@ async def mark_attendance_qr(
         raise HTTPException(
             status_code=400, detail=f"Biometric verification failed: {str(e)}"
         )
-
-    # 2. Geofencing Check
-    is_proxy_suspected = False
-    dist = 0.0
-
-    # Try to get live session location first from socket service
-    # This allows for dynamic location updates per session
-    from app.services.attendance_socket_service import session_locations
-
-    session_loc = session_locations.get(payload.sessionId)
-
-    logger.debug("Session id: %s, session_loc: %s", payload.sessionId, session_loc)
-
-    teacher_lat = 0.0
-    teacher_lon = 0.0
-    radius = 50.0  # Default radius
-
-    location_cfg = subject.get("location")
-    if location_cfg:
-        radius = float(location_cfg.get("radius", 50.0))
-
-    if session_loc and "lat" in session_loc and "lon" in session_loc:
-        teacher_lat = float(session_loc["lat"])
-        teacher_lon = float(session_loc["lon"])
-        # If static location has radius configured, use it, else default 50
-    elif location_cfg:
-        # Fallback to static subject location
-        teacher_lat = float(location_cfg.get("lat", 0.0))
-        # Note: field name inconsistency possible: 'long' vs 'lon' vs 'lng'
-        teacher_lon = float(
-            location_cfg.get("long")
-            or location_cfg.get("lon")
-            or location_cfg.get("lng")
-            or 0.0
-        )
-
-    logger.debug(
-        "teacher_lat=%s, teacher_lon=%s, student_lat=%s, student_lon=%s",
-        teacher_lat,
-        teacher_lon,
-        payload.latitude,
-        payload.longitude,
-    )
-
-    if teacher_lat != 0.0 and teacher_lon != 0.0:
-        dist = calculate_distance(
-            teacher_lat, teacher_lon, payload.latitude, payload.longitude
-        )
-        logger.debug("Calculated distance=%s, radius=%s", dist, radius)
-
-        if dist > radius:
-            is_proxy_suspected = True
-            logger.debug("Proxy suspected for session %s", payload.sessionId)
-    else:
-        logger.debug("Skipping distance calculation: teacher location is 0.0")
-
-    await record_marks(
-        db,
-        subject_oid,
-        today.isoformat(),
-        {student_oid: True},
-        method="qr",
-        scan_audit={
-            student_oid: {
-                "sessionId": payload.sessionId,
-                "distance": dist,
-                "isProxy": is_proxy_suspected,
-                "latitude": payload.latitude,
-                "longitude": payload.longitude,
-            }
-        },
-    )
-    timestamp_iso = datetime.now(timezone.utc).isoformat()
-
-    # Need student info for socket event
-    student_info = await db.students.find_one({"userId": student_oid})
-    student_name = student_info.get("name", "Unknown") if student_info else "Unknown"
-    student_roll = student_info.get("roll", "") if student_info else ""
-
-    # Emit to teacher's room
-    await sio.emit(
-        "student_scanned",
-        {
-            "student": {
-                "name": student_name,
-                "roll": student_roll,
-                "id": str(student_oid),
-            },
-            "timestamp": timestamp_iso,
-            "location": {
-                "lat": payload.latitude,
-                "lon": payload.longitude,
-            },
-            "is_proxy_suspected": is_proxy_suspected,
-            "distance": dist,
-        },
-        room=payload.sessionId,
-    )
-
-    return {
-        "message": "Attendance marked successfully",
-        "proxy_suspected": is_proxy_suspected,
-        "distance": dist,
-    }
 
 
 @router.post("/mark")

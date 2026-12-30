@@ -128,14 +128,14 @@ async def test_qr_rejects_revoked_or_replaced_device():
 
 
 @pytest.mark.asyncio
-async def test_qr_succeeds_with_active_registered_device():
+async def test_qr_succeeds_with_active_registered_device(mock_qr_scan):
     student_oid = ObjectId()
     subject_oid = ObjectId()
     db = _make_qr_db(student_oid, subject_oid)
     payload = QRAttendanceRequest(
         subjectId=str(subject_oid),
         date=school_today().isoformat(),
-        token="tok-1",
+        token=mock_qr_scan(db, subject_oid, student_oid, "sess-1"),
         sessionId="sess-1",
         latitude=28.6,
         longitude=77.2,
@@ -161,7 +161,7 @@ async def test_qr_succeeds_with_active_registered_device():
             "app.api.routes.attendance.verify_auth_response",
             new_callable=AsyncMock,
         ) as mock_verify,
-        patch("app.api.routes.attendance.record_marks", new_callable=AsyncMock),
+        patch("app.services.qr_service.record_marks", new_callable=AsyncMock),
     ):
         result = await mark_attendance_qr(
             payload=payload,
