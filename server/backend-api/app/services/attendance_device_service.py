@@ -345,7 +345,9 @@ async def get_status(db, user_id, user_doc=None):
         await adopt_legacy_credentials(db, user_doc)
     active = await get_active_credential(db, user_id)
     history = []
-    cursor = db[AUDIT].find({"user_id": user_id}).sort("created_at", -1)
+    cursor = (
+        db[AUDIT].find({"user_id": user_id}).sort([("created_at", -1), ("_id", -1)])
+    )
     async for event in cursor:
         history.append(
             {

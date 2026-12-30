@@ -39,6 +39,7 @@ active_sessions: Dict[str, List[Dict[str, Any]]] = {}
 # Key: session_id
 # Value: { lat: float, lon: float, subjectIdx: str }
 session_locations: Dict[str, Dict[str, Any]] = {}
+_closing_sessions: set[str] = set()
 
 # Per-connection rate limiting for process_frame
 # Key: sid, Value: last_process_time (float)
@@ -221,6 +222,16 @@ async def handle_join_session(sid, data):
         lon = 0.0
 
     async with _acquire_session_lock(session_id):
+        existing = session_locations.get(session_id)
+        if existing is not None:
+            same_subject = existing.get("subjectId") == str(subject_oid)
+            same_teacher = existing.get("teacher_id") == str(auth_user["user_id"])
+            if not same_subject or (
+                auth_user.get("role") != "admin" and not same_teacher
+            ):
+                await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
+                return {"ok": False, "message": "Forbidden"}
+
         await sio.enter_room(sid, session_id)
 
         if session_id not in session_locations and session_id not in active_sessions:
@@ -328,34 +339,37 @@ async def handle_scan_qr(sid, data):
         except Exception as e:
             logger.error(f"Error calculating distance: {e}")
 
-    # 2. Deduplication (Simple check in current buffer)
+    # 2. Deduplication and buffer append under session lock
     school_day = school_today().isoformat()
-    already_scanned = any(
-        s["studentId"] == student_id and s.get("schoolDay") == school_day
-        for s in active_sessions.get(session_id, [])
-    )
-
-    scan_status = "Proxy" if is_proxy else "Present"
-    if already_scanned:
-        scan_status = "Duplicate"
-
     scan_data = {
         "studentId": student_id,
         "timestamp": timestamp,
         "schoolDay": school_day,
         "location": {"lat": lat, "lon": lon},
-        "status": scan_status,
+        "status": "Proxy" if is_proxy else "Present",
         "distance": proxy_distance,
         "isProxy": is_proxy,
         "subjectId": subject_id,  # Needed for persistence
     }
 
-    # 3. Add to Buffer
-    if session_id not in active_sessions:
-        active_sessions[session_id] = []
+    async with _acquire_session_lock(session_id):
+        if session_id in _closing_sessions or session_id not in session_locations:
+            await sio.emit(
+                "scan_error", {"message": "Session is closing or closed"}, room=sid
+            )
+            return
 
-    if not already_scanned:
-        active_sessions[session_id].append(scan_data)
+        if session_id not in active_sessions:
+            active_sessions[session_id] = []
+
+        already_scanned = any(
+            s["studentId"] == student_id and s.get("schoolDay") == school_day
+            for s in active_sessions[session_id]
+        )
+        if already_scanned:
+            scan_data["status"] = "Duplicate"
+        else:
+            active_sessions[session_id].append(scan_data)
 
     # 4. Emit event to room (Teacher receives this)
     student_info = await db.students.find_one(
@@ -915,6 +929,7 @@ async def stop_and_save_session(session_id: str, expected_generation=None):
             if receipt is not None:
                 return dict(receipt["result"])
         session_snapshot = dict(session_locations.get(session_id) or {})
+        _closing_sessions.add(session_id)
         try:
             saved = await _save_buffer_unlocked(session_id)
         except HTTPException as exc:
@@ -942,6 +957,18 @@ async def stop_and_save_session(session_id: str, expected_generation=None):
                 "message": "Session not saved",
                 "details": "Retry pending",
                 "pending": len(active_sessions.get(session_id, [])),
+            }
+        finally:
+            _closing_sessions.discard(session_id)
+
+        remaining_pending = len(active_sessions.get(session_id, []))
+        if remaining_pending:
+            return {
+                "ok": False,
+                "status": "error",
+                "message": "Session not saved",
+                "details": "Pending scans remain",
+                "pending": remaining_pending,
             }
         result = {
             "ok": True,

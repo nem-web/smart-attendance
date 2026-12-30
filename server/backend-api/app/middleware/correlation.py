@@ -40,8 +40,11 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
                 )
                 if user_id:
                     structlog.contextvars.bind_contextvars(user_id=user_id)
-            except Exception:
-                pass  # safely ignore logging failures for auth
+            except Exception as exc:
+                logger.debug(
+                    "Unable to extract user ID for request logging",
+                    error_type=type(exc).__name__,
+                )
 
         start_time = time.time()
 

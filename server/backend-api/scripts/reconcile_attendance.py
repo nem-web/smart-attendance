@@ -40,8 +40,12 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
             key = (student, day)
             if key in existing:
                 # Canonical period=0 records are authoritative; never overwrite them.
-                # Audit logs are history and may contain earlier superseded scans.
-                if source != "attendance_logs" and evidence[key] != present:
+                # Audit logs and legacy marked arrays may contain earlier
+                # superseded state.
+                if (
+                    source not in ("attendance_logs", "attendance_daily.marked")
+                    and evidence[key] != present
+                ):
                     problems.add(f"Conflicting marks for {student} on {day}")
                 return
             if key in evidence and evidence[key] != present:
@@ -98,7 +102,8 @@ async def reconcile(db, subject, *, apply=False, repair_counters=False):
             p_set = set(lists.get("present", []))
             a_set = set(lists.get("absent", []))
             for sid in p_set & a_set:
-                problems.add(f"Contradictory marked lists for {sid} on {day}")
+                if (sid, day) not in existing:
+                    problems.add(f"Contradictory marked lists for {sid} on {day}")
             for sid in p_set - a_set:
                 add(sid, day, True, "attendance_daily.marked")
             for sid in a_set - p_set:

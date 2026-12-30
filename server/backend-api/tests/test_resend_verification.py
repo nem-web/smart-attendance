@@ -22,18 +22,25 @@ def mock_deps():
 
 
 @pytest.fixture
-def client(mock_deps):
-    """FastAPI test client with auth router only."""
+def client(mock_deps, monkeypatch):
+    """FastAPI test client with isolated auth dependencies."""
     import sys
+
     from fastapi.testclient import TestClient
-    from fastapi import FastAPI
-    from app.api.routes.auth import router
-    from app.core.limiter import limiter
 
-    limiter.enabled = False
+    # Temporarily disable rate limiting.
+    monkeypatch.setattr(limiter, "enabled", False)
 
-    sys.modules["app.db.mongo"] = MagicMock()
-    sys.modules["app.db.mongo"].db = mock_deps[0]
+    # Temporarily replace the MongoDB module.
+    # Pytest restores the original module after each test.
+    mock_mongo = MagicMock()
+    mock_mongo.db = mock_deps[0]
+
+    monkeypatch.setitem(
+        sys.modules,
+        "app.db.mongo",
+        mock_mongo,
+    )
 
     app = FastAPI()
     app.include_router(router)
@@ -55,6 +62,7 @@ def test_resend_verification_success(client, mock_deps):
             "verification_expiry": datetime.now(timezone.utc) + timedelta(hours=1),
         }
     )
+
     mock_db.users.update_one = AsyncMock()
     mock_brevo.send_verification_email = AsyncMock()
 
@@ -71,12 +79,14 @@ def test_resend_verification_success(client, mock_deps):
     mock_db.users.update_one.assert_called_once()
 
     update = mock_db.users.update_one.call_args[0][1]["$set"]
+
     assert update["verification_token"] != "old-token"
     assert update["verification_expiry"] > datetime.now(timezone.utc)
 
     mock_brevo.send_verification_email.assert_awaited_once()
 
     email_args = mock_brevo.send_verification_email.call_args.kwargs
+
     assert email_args["to_email"] == "user@example.com"
     assert email_args["user"] == "Test User"
     assert update["verification_token"] in email_args["verification_link"]
@@ -132,6 +142,7 @@ def test_resend_verification_email_failure_restores_old_token(client, mock_deps)
             "verification_expiry": old_expiry,
         }
     )
+
     mock_db.users.update_one = AsyncMock()
     mock_brevo.send_verification_email = AsyncMock(
         side_effect=Exception("Email provider unavailable")
@@ -143,7 +154,6 @@ def test_resend_verification_email_failure_restores_old_token(client, mock_deps)
     )
 
     assert response.status_code == 200
-
     assert mock_db.users.update_one.await_count == 2
 
     rollback_filter = mock_db.users.update_one.call_args_list[1][0][0]
@@ -182,6 +192,7 @@ async def test_resend_verification_rate_limiting(mock_deps):
                     "/auth/resend-verification",
                     params={"email": "test@example.com"},
                 )
+
                 assert response.status_code == 200
 
             response = await client.post(
@@ -209,6 +220,7 @@ def test_resend_verification_replaces_expired_token(client, mock_deps):
             "verification_expiry": datetime.now(timezone.utc) - timedelta(hours=1),
         }
     )
+
     mock_db.users.update_one = AsyncMock()
     mock_brevo.send_verification_email = AsyncMock()
 
@@ -239,6 +251,7 @@ def test_resend_verification_failure_without_old_token(client, mock_deps):
             "is_verified": False,
         }
     )
+
     mock_db.users.update_one = AsyncMock()
     mock_brevo.send_verification_email = AsyncMock(
         side_effect=Exception("Email provider unavailable")
@@ -256,6 +269,7 @@ def test_resend_verification_failure_without_old_token(client, mock_deps):
     rollback_update = mock_db.users.update_one.call_args_list[1][0][1]
 
     assert rollback_filter["verification_token"]
+
     assert rollback_update["$unset"] == {
         "verification_token": "",
         "verification_expiry": "",
@@ -276,6 +290,7 @@ def test_resend_response_is_sent_before_email_delivery(mock_deps):
             "is_verified": False,
         }
     )
+
     mock_db.users.update_one = AsyncMock()
 
     response_body_sent = [False]
@@ -290,6 +305,7 @@ def test_resend_response_is_sent_before_email_delivery(mock_deps):
             async def send_wrapper(message):
                 if message["type"] == "http.response.body":
                     self.response_state[0] = True
+
                 await send(message)
 
             await self.app(scope, receive, send_wrapper)
@@ -298,15 +314,18 @@ def test_resend_response_is_sent_before_email_delivery(mock_deps):
         assert response_body_sent[0], (
             "Email delivery started before the HTTP response was sent"
         )
+
         email_called_after_response[0] = True
 
     mock_brevo.send_verification_email = AsyncMock(side_effect=send_email)
 
     app = FastAPI()
+
     app.add_middleware(
         ResponseSentMiddleware,
         response_state=response_body_sent,
     )
+
     app.include_router(router)
 
     original = limiter.enabled
@@ -321,6 +340,8 @@ def test_resend_response_is_sent_before_email_delivery(mock_deps):
 
         assert response.status_code == 200
         assert email_called_after_response[0]
+
         mock_brevo.send_verification_email.assert_awaited_once()
+
     finally:
         limiter.enabled = original

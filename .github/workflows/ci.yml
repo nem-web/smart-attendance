@@ -78,7 +78,7 @@ jobs:
     strategy:
       fail-fast: false # one failing job must not cancel the others
       matrix:
-        node-version: [18, 20]
+        node-version: [20, 22]
 
     steps:
     - uses: actions/checkout@v4
@@ -94,6 +94,10 @@ jobs:
       working-directory: frontend
       run: npm ci
       
+    - name: Build frontend
+      working-directory: frontend
+      run: npm run build
+
     - name: Lint
       working-directory: frontend
       run: npm run lint
