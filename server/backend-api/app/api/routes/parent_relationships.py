@@ -1,7 +1,13 @@
 """REST endpoints for secure guardian relationship management."""
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 
+from app.core.config import (
+    RATE_LIMIT_PARENT_INVITE_ACCEPT,
+    RATE_LIMIT_PARENT_INVITE_CREATE,
+    RATE_LIMIT_PARENT_RELATIONSHIPS,
+)
+from app.core.limiter import get_default_rate_limit_key, limiter
 from app.core.security import get_current_user
 from app.db import mongo
 from app.schemas.parent_relationship import (
@@ -48,11 +54,18 @@ def serialize_relationship(relationship):
     response_model=GuardianInvitationResponse,
     status_code=status.HTTP_201_CREATED,
 )
+@limiter.limit(
+    RATE_LIMIT_PARENT_INVITE_CREATE,
+    key_func=get_default_rate_limit_key,
+    override_defaults=True,
+)
 async def create_invitation(
+    request: Request,
+    response: Response,
     payload: GuardianInvitationCreate,
     current_user: dict = Depends(get_current_user),
 ):
-    """Issue an invitation for an existing student."""
+    """Issue a unified invitation for an existing student (teacher or admin)."""
 
     return await issue_guardian_invitation(
         mongo.db,
@@ -68,7 +81,14 @@ async def create_invitation(
     response_model=ParentRelationshipResponse,
     status_code=status.HTTP_201_CREATED,
 )
+@limiter.limit(
+    RATE_LIMIT_PARENT_INVITE_ACCEPT,
+    key_func=get_default_rate_limit_key,
+    override_defaults=True,
+)
 async def accept_invitation(
+    request: Request,
+    response: Response,
     payload: GuardianInvitationAccept,
     current_user: dict = Depends(get_current_user),
 ):
@@ -87,7 +107,14 @@ async def accept_invitation(
     "/pending",
     response_model=list[ParentRelationshipResponse],
 )
+@limiter.limit(
+    RATE_LIMIT_PARENT_RELATIONSHIPS,
+    key_func=get_default_rate_limit_key,
+    override_defaults=True,
+)
 async def get_pending_relationships(
+    request: Request,
+    response: Response,
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     current_user: dict = Depends(get_current_user),
@@ -108,7 +135,14 @@ async def get_pending_relationships(
     "/{relationship_id}/approve",
     response_model=ParentRelationshipResponse,
 )
+@limiter.limit(
+    RATE_LIMIT_PARENT_RELATIONSHIPS,
+    key_func=get_default_rate_limit_key,
+    override_defaults=True,
+)
 async def approve_guardian_relationship(
+    request: Request,
+    response: Response,
     relationship_id: str,
     current_user: dict = Depends(get_current_user),
 ):
@@ -127,7 +161,14 @@ async def approve_guardian_relationship(
     "/{relationship_id}/revoke",
     response_model=ParentRelationshipResponse,
 )
+@limiter.limit(
+    RATE_LIMIT_PARENT_RELATIONSHIPS,
+    key_func=get_default_rate_limit_key,
+    override_defaults=True,
+)
 async def revoke_guardian_relationship(
+    request: Request,
+    response: Response,
     relationship_id: str,
     payload: RelationshipRevoke,
     current_user: dict = Depends(get_current_user),
@@ -148,7 +189,14 @@ async def revoke_guardian_relationship(
     "/me",
     response_model=list[ParentRelationshipResponse],
 )
+@limiter.limit(
+    RATE_LIMIT_PARENT_RELATIONSHIPS,
+    key_func=get_default_rate_limit_key,
+    override_defaults=True,
+)
 async def get_my_relationships(
+    request: Request,
+    response: Response,
     current_user: dict = Depends(get_current_user),
 ):
     """List relationships belonging to the authenticated parent."""

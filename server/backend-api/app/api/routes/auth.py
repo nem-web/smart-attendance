@@ -39,7 +39,12 @@ from ...schemas.device_binding import (
     VerifyDeviceBindingOtpResponse,
 )
 from ...core.security import hash_password, verify_password
-from ...services.parent_invitation import consume_parent_invitation
+from ...services.institution_access import (
+    normalize_email,
+    require_student_institution,
+)
+from ...services.parent_invitation import consume_registration_invitation
+from ...services.parent_relationship import write_relationship_audit
 
 # from ...core.email import send_verification_email
 from ...core.email import BrevoEmailService
@@ -119,18 +124,23 @@ async def register(
         if payload.role == "parent":
             # Parent accounts must complete email verification.
             user_doc["is_verified"] = False
+            created_user_id = ObjectId()
+            user_doc["_id"] = created_user_id
+            normalized_email = normalize_email(payload.email)
+            email_candidates = list({payload.email, normalized_email})
 
             async with await db.client.start_session() as session:
 
                 async def register_parent(transaction_session):
-                    accepted = await consume_parent_invitation(
+                    invitation = await consume_registration_invitation(
                         db,
                         payload.invitation_token,
                         payload.email,
+                        user_id=created_user_id,
                         session=transaction_session,
                     )
 
-                    if not accepted:
+                    if not invitation:
                         raise HTTPException(
                             status_code=400,
                             detail=(
@@ -139,7 +149,7 @@ async def register(
                         )
 
                     existing = await db.users.find_one(
-                        {"email": payload.email},
+                        {"email": {"$in": email_candidates}},
                         session=transaction_session,
                     )
 
@@ -149,9 +159,63 @@ async def register(
                             detail="Unable to complete parent registration",
                         )
 
-                    return await db.users.insert_one(
+                    insert_result = await db.users.insert_one(
                         user_doc, session=transaction_session
                     )
+
+                    student_id = invitation.get("student_id")
+                    institution_id = invitation.get("institution_id")
+                    relationship_id = None
+
+                    if student_id is not None and institution_id is not None:
+                        try:
+                            student = await require_student_institution(
+                                db,
+                                student_id,
+                                institution_id,
+                                session=transaction_session,
+                            )
+                        except HTTPException as exc:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=(
+                                    "Invalid, expired, or already-used "
+                                    "parent invitation"
+                                ),
+                            ) from exc
+
+                        relationship_id = ObjectId()
+                        now = invitation["used_at"]
+                        await db.parent_relationships.insert_one(
+                            {
+                                "_id": relationship_id,
+                                "parent_id": created_user_id,
+                                "student_id": student["_id"],
+                                "institution_id": institution_id,
+                                "invitation_id": invitation["_id"],
+                                "issued_by": invitation.get("issued_by"),
+                                "status": "pending",
+                                "created_at": now,
+                                "verified_at": None,
+                                "verified_by": None,
+                                "revoked_at": None,
+                                "revoked_by": None,
+                            },
+                            session=transaction_session,
+                        )
+
+                    await write_relationship_audit(
+                        db,
+                        action="invitation_consumed_registration",
+                        actor_id=created_user_id,
+                        institution_id=institution_id,
+                        student_id=student_id,
+                        relationship_id=relationship_id,
+                        invitation_id=invitation["_id"],
+                        session=transaction_session,
+                    )
+
+                    return insert_result
 
                 result = await session.with_transaction(register_parent)
         else:

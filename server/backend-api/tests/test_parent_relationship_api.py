@@ -58,6 +58,7 @@ async def api_context(db):
         }
 
     teacher = await create_account("teacher")
+    admin = await create_account("admin")
     parent = await create_account("parent")
     other_parent = await create_account("parent")
     unverified_parent = await create_account("parent", verified=False)
@@ -67,6 +68,12 @@ async def api_context(db):
         [
             {
                 "user_id": teacher["id"],
+                "institution_id": institution_id,
+                "active": True,
+                "permissions": [GUARDIAN_MANAGE_PERMISSION],
+            },
+            {
+                "user_id": admin["id"],
                 "institution_id": institution_id,
                 "active": True,
                 "permissions": [GUARDIAN_MANAGE_PERMISSION],
@@ -92,6 +99,7 @@ async def api_context(db):
 
     return {
         "teacher": teacher,
+        "admin": admin,
         "parent": parent,
         "other_parent": other_parent,
         "unverified_parent": unverified_parent,
@@ -278,3 +286,101 @@ async def test_parent_cannot_list_another_parents_links(client, api_context):
 
     assert response.status_code == 200
     assert response.json() == []
+
+
+async def test_admin_can_issue_approve_and_revoke_invitation(client, api_context):
+    ctx = api_context
+
+    issued = await client.post(
+        f"{BASE_URL}/invitations",
+        headers=ctx["admin"]["headers"],
+        json={
+            "student_id": ctx["student_id"],
+            "recipient_email": ctx["parent"]["email"].upper(),
+        },
+    )
+    assert issued.status_code == 201, issued.text
+
+    accepted = await client.post(
+        f"{BASE_URL}/accept",
+        headers=ctx["parent"]["headers"],
+        json={"token": issued.json()["token"]},
+    )
+    assert accepted.status_code == 201, accepted.text
+    relationship_id = accepted.json()["id"]
+
+    approved = await client.post(
+        f"{BASE_URL}/{relationship_id}/approve",
+        headers=ctx["admin"]["headers"],
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "verified"
+
+    revoked = await client.post(
+        f"{BASE_URL}/{relationship_id}/revoke",
+        headers=ctx["admin"]["headers"],
+        json={"reason": "Admin revoked access"},
+    )
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["status"] == "revoked"
+
+
+async def test_accept_and_issue_endpoints_are_rate_limited(client, api_context):
+    from app.core.limiter import limiter
+
+    ctx = api_context
+    original_enabled = limiter.enabled
+    limiter.enabled = True
+    try:
+        # RATE_LIMIT_PARENT_INVITE_ACCEPT defaults to 5/minute
+        for _ in range(5):
+            res = await client.post(
+                f"{BASE_URL}/accept",
+                headers=ctx["parent"]["headers"],
+                json={"token": "x" * 32},
+            )
+            assert res.status_code == 400
+
+        blocked_accept = await client.post(
+            f"{BASE_URL}/accept",
+            headers=ctx["parent"]["headers"],
+            json={"token": "x" * 32},
+        )
+        assert blocked_accept.status_code == 429
+
+        # RATE_LIMIT_PARENT_INVITE_CREATE defaults to 10/minute
+        for _ in range(10):
+            res = await client.post(
+                f"{BASE_URL}/invitations",
+                headers=ctx["teacher"]["headers"],
+                json={
+                    "student_id": ctx["student_id"],
+                    "recipient_email": ctx["parent"]["email"],
+                },
+            )
+            assert res.status_code == 201
+
+        blocked_issue = await client.post(
+            f"{BASE_URL}/invitations",
+            headers=ctx["teacher"]["headers"],
+            json={
+                "student_id": ctx["student_id"],
+                "recipient_email": ctx["parent"]["email"],
+            },
+        )
+        assert blocked_issue.status_code == 429
+    finally:
+        limiter.enabled = original_enabled
+
+
+async def test_parent_relationship_indexes_include_unused_ttl_and_audit(db):
+    await ensure_parent_relationship_indexes(db)
+
+    invitation_indexes = await db.guardian_invitations.index_information()
+    assert "guardian_invitation_unused_ttl" in invitation_indexes
+    ttl_idx = invitation_indexes["guardian_invitation_unused_ttl"]
+    assert ttl_idx["expireAfterSeconds"] == 0
+    assert ttl_idx["partialFilterExpression"] == {"used_at": {"$type": "null"}}
+
+    audit_indexes = await db.relationship_audit.index_information()
+    assert "relationship_audit_invitation" in audit_indexes

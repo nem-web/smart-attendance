@@ -149,19 +149,19 @@ async def test_multiple_students(db, guardian_context):
         assert result["status"] == "verified"
 
 
-async def test_email_case_mismatch(db, guardian_context):
+async def test_email_case_insensitive_matching(db, guardian_context):
     ctx = guardian_context
 
     await db.users.update_one(
         {"_id": ctx["other_parent_id"]},
-        {"$set": {"email": ctx["parent_email"].upper()}},
+        {"$set": {"email": "different@example.com"}},
     )
 
     invitation = await issue_guardian_invitation(
         db,
         staff_id=ctx["staff_id"],
         student_id=ctx["student_id"],
-        recipient_email=ctx["parent_email"],
+        recipient_email=ctx["parent_email"].upper(),
     )
 
     with pytest.raises(HTTPException) as exc:

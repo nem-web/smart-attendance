@@ -119,6 +119,13 @@ async def ensure_parent_relationship_indexes(
         name="guardian_invitation_recipient",
     )
 
+    await db.guardian_invitations.create_index(
+        [("expires_at", ASCENDING)],
+        expireAfterSeconds=0,
+        partialFilterExpression={"used_at": {"$type": "null"}},
+        name="guardian_invitation_unused_ttl",
+    )
+
     await db.parent_relationships.create_index(
         [
             ("parent_id", ASCENDING),
@@ -148,6 +155,14 @@ async def ensure_parent_relationship_indexes(
             ("created_at", ASCENDING),
         ],
         name="relationship_audit_history",
+    )
+
+    await db.relationship_audit.create_index(
+        [
+            ("invitation_id", ASCENDING),
+            ("created_at", ASCENDING),
+        ],
+        name="relationship_audit_invitation",
     )
 
     logger.info("Created indexes for parent relationships.")

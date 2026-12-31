@@ -45,7 +45,7 @@ from app.services.qr_service import ensure_qr_attendance_indexes
 
 # DB
 from app.db.mongo import db, verify_db_connection
-from app.db.indexes import create_indexes
+from app.db.indexes import create_indexes, ensure_parent_relationship_indexes
 from app.db.init_indexes import create_indexes as create_refresh_token_indexes
 from app.db.nonce_store import close_redis
 
@@ -110,6 +110,9 @@ async def lifespan(app: FastAPI):
 
         await create_indexes(db)
         logger.info("application indexes ensured")
+
+        await ensure_parent_relationship_indexes(db)
+        logger.info("parent relationship indexes ensured")
 
         await ensure_qr_attendance_indexes()
         logger.info("QR attendance unique index ensured")

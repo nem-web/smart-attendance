@@ -6,30 +6,41 @@ import pytest
 
 from app.services.parent_invitation import (
     consume_parent_invitation,
+    consume_registration_invitation,
     create_parent_invitation,
     hash_invitation_token,
 )
 
 
 @pytest.mark.asyncio
-async def test_create_invitation_stores_hash_not_raw_token():
-    collection = AsyncMock()
-    db = SimpleNamespace(parent_invitations=collection)
+async def test_create_invitation_stores_hash_normalized_email_and_audit():
+    invitations = AsyncMock()
+    audit = AsyncMock()
+    db = SimpleNamespace(guardian_invitations=invitations, relationship_audit=audit)
 
-    token = await create_parent_invitation(db, "Parent@example.com")
+    token = await create_parent_invitation(db, " Parent@Example.COM ")
 
-    document = collection.insert_one.call_args.args[0]
+    document = invitations.insert_one.call_args.args[0]
 
-    assert document["_id"] == hash_invitation_token(token)
-    assert document["_id"] != token
-    assert document["email"] == "Parent@example.com"
+    assert document["token_hash"] == hash_invitation_token(token)
+    assert document["token_hash"] != token
+    assert "token" not in document
+    assert document["recipient_email"] == "parent@example.com"
     assert document["used_at"] is None
     assert document["expires_at"] > datetime.now(timezone.utc)
+
+    audit_doc = audit.insert_one.call_args.args[0]
+    assert audit_doc["action"] == "invitation_issued"
+    assert audit_doc["invitation_id"] == document["_id"]
+    assert token not in str(audit_doc)
 
 
 @pytest.mark.asyncio
 async def test_invitation_tokens_are_unique():
-    db = SimpleNamespace(parent_invitations=AsyncMock())
+    db = SimpleNamespace(
+        guardian_invitations=AsyncMock(),
+        relationship_audit=AsyncMock(),
+    )
 
     first = await create_parent_invitation(db, "parent@example.com")
     second = await create_parent_invitation(db, "parent@example.com")
@@ -40,45 +51,65 @@ async def test_invitation_tokens_are_unique():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("hours", [0, -1])
 async def test_invalid_invitation_lifetime(hours):
-    collection = AsyncMock()
-    db = SimpleNamespace(parent_invitations=collection)
+    invitations = AsyncMock()
+    audit = AsyncMock()
+    db = SimpleNamespace(guardian_invitations=invitations, relationship_audit=audit)
 
     with pytest.raises(ValueError):
         await create_parent_invitation(db, "parent@example.com", hours)
 
-    collection.insert_one.assert_not_called()
+    invitations.insert_one.assert_not_called()
+    audit.insert_one.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_consume_invitation_uses_atomic_filters():
-    collection = AsyncMock()
-    collection.update_one.return_value = SimpleNamespace(modified_count=1)
-    db = SimpleNamespace(parent_invitations=collection)
+async def test_consume_invitation_uses_atomic_filters_and_normalizes_email():
+    now = datetime.now(timezone.utc)
+    invitations = AsyncMock()
+    invitations.find_one_and_update.return_value = {
+        "_id": "inv-1",
+        "student_id": None,
+        "institution_id": None,
+        "used_at": now,
+    }
+    audit = AsyncMock()
+    db = SimpleNamespace(guardian_invitations=invitations, relationship_audit=audit)
     session = object()
 
     accepted = await consume_parent_invitation(
-        db, "sample-token", "Parent@example.com", session=session
+        db, "sample-token", "  PARENT@Example.com  ", session=session
     )
 
     assert accepted is True
 
-    query, update = collection.update_one.call_args.args
+    query, update = invitations.find_one_and_update.call_args.args
 
-    assert query["_id"] == hash_invitation_token("sample-token")
-    assert query["email"] == "Parent@example.com"
+    assert query["token_hash"] == hash_invitation_token("sample-token")
+    assert query["recipient_email"] == "parent@example.com"
     assert query["used_at"] is None
     assert "$gt" in query["expires_at"]
     assert "$set" in update
     assert "used_at" in update["$set"]
-    assert collection.update_one.call_args.kwargs["session"] is session
+    assert invitations.find_one_and_update.call_args.kwargs["session"] is session
+
+    audit_doc = audit.insert_one.call_args.args[0]
+    assert audit_doc["action"] == "invitation_consumed_registration"
+    assert audit_doc["invitation_id"] == "inv-1"
+    assert audit.insert_one.call_args.kwargs["session"] is session
 
 
 @pytest.mark.asyncio
-async def test_unmatched_invitation_is_rejected():
-    collection = AsyncMock()
-    collection.update_one.return_value = SimpleNamespace(modified_count=0)
-    db = SimpleNamespace(parent_invitations=collection)
+async def test_unmatched_invitation_is_rejected_without_audit():
+    invitations = AsyncMock()
+    invitations.find_one_and_update.return_value = None
+    audit = AsyncMock()
+    db = SimpleNamespace(guardian_invitations=invitations, relationship_audit=audit)
 
     assert not await consume_parent_invitation(
         db, "invalid-token", "parent@example.com"
     )
+    assert (
+        await consume_registration_invitation(db, "invalid-token", "parent@example.com")
+        is None
+    )
+    audit.insert_one.assert_not_called()

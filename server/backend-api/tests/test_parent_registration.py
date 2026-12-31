@@ -36,10 +36,22 @@ async def test_parent_registration_success(client, db):
     assert user["is_verified"] is False
     assert "invitation_token" not in user
 
-    invitation = await db.parent_invitations.find_one(
-        {"_id": hash_invitation_token(payload["invitation_token"])}
+    invitation = await db.guardian_invitations.find_one(
+        {"token_hash": hash_invitation_token(payload["invitation_token"])}
     )
+    assert invitation is not None
     assert invitation["used_at"] is not None
+    assert invitation["registered_by"] == user["_id"]
+
+    audit = await db.relationship_audit.find_one(
+        {
+            "invitation_id": invitation["_id"],
+            "action": "invitation_consumed_registration",
+        }
+    )
+    assert audit is not None
+    assert audit["actor_id"] == user["_id"]
+    assert payload["invitation_token"] not in str(audit)
 
 
 @pytest.mark.asyncio
@@ -56,8 +68,8 @@ async def test_parent_registration_rejects_invalid_invitation(client, db, scenar
         token = await create_parent_invitation(db, payload["email"])
         payload["invitation_token"] = token
 
-        await db.parent_invitations.update_one(
-            {"_id": hash_invitation_token(token)},
+        await db.guardian_invitations.update_one(
+            {"token_hash": hash_invitation_token(token)},
             {"$set": {"expires_at": datetime.now(timezone.utc) - timedelta(hours=1)}},
         )
 
@@ -350,8 +362,123 @@ async def test_duplicate_parent_registration_preserves_invitation(client, db):
     assert await db.users.count_documents({"email": payload["email"]}) == 1
 
     assert (
-        await db.parent_invitations.count_documents(
-            {"email": payload["email"], "used_at": None}
+        await db.guardian_invitations.count_documents(
+            {"recipient_email": payload["email"], "used_at": None}
         )
         == 1
     )
+
+
+@pytest.mark.asyncio
+async def test_unified_invite_registers_parent_with_pending_link(client, db):
+    from bson import ObjectId
+    from app.db.indexes import ensure_parent_relationship_indexes
+    from app.services.guardian_access import require_verified_relationship
+    from app.services.institution_access import GUARDIAN_MANAGE_PERMISSION
+    from app.services.parent_relationship import issue_guardian_invitation
+    from app.services.relationship_lifecycle import approve_relationship
+    from fastapi import HTTPException
+
+    await ensure_parent_relationship_indexes(db)
+
+    institution_id = ObjectId()
+    staff_id = ObjectId()
+    student_user_id = ObjectId()
+    student_id = ObjectId()
+
+    await db.users.insert_many(
+        [
+            {
+                "_id": staff_id,
+                "email": f"{staff_id}@example.com",
+                "name": "Admin User",
+                "role": "admin",
+                "is_verified": True,
+            },
+            {
+                "_id": student_user_id,
+                "email": f"{student_user_id}@example.com",
+                "name": "Student User",
+                "role": "student",
+                "is_verified": True,
+            },
+        ]
+    )
+    await db.institution_memberships.insert_many(
+        [
+            {
+                "user_id": staff_id,
+                "institution_id": institution_id,
+                "active": True,
+                "permissions": [GUARDIAN_MANAGE_PERMISSION],
+            },
+            {
+                "user_id": student_user_id,
+                "institution_id": institution_id,
+                "active": True,
+                "permissions": [],
+            },
+        ]
+    )
+    await db.students.insert_one(
+        {"_id": student_id, "userId": student_user_id, "name": "Student User"}
+    )
+
+    # Issued with mixed-case email by an admin; parent registers with lowercase email
+    invite = await issue_guardian_invitation(
+        db,
+        staff_id=staff_id,
+        student_id=student_id,
+        recipient_email="Parent.Unified@Example.COM",
+    )
+
+    payload = parent_payload("parent.unified@example.com")
+    payload["invitation_token"] = invite["token"]
+
+    registered = await client.post("/auth/register", json=payload)
+    assert registered.status_code == 200, registered.text
+
+    parent_user = await db.users.find_one({"email": payload["email"]})
+    assert parent_user["is_verified"] is False
+
+    relationship = await db.parent_relationships.find_one(
+        {"parent_id": parent_user["_id"], "student_id": student_id}
+    )
+    assert relationship is not None
+    assert relationship["status"] == "pending"
+
+    # Must not be accessible before email verification and staff approval
+    with pytest.raises(HTTPException) as exc:
+        await require_verified_relationship(
+            db, parent_id=parent_user["_id"], student_id=student_id
+        )
+    assert exc.value.status_code == 403
+
+    # Verify email, then staff approves -> verified access succeeds
+    await client.get(
+        "/auth/verify-email",
+        params={"token": parent_user["verification_token"]},
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await require_verified_relationship(
+            db, parent_id=parent_user["_id"], student_id=student_id
+        )
+    assert exc.value.status_code == 404
+
+    await approve_relationship(
+        db, staff_id=staff_id, relationship_id=relationship["_id"]
+    )
+    verified_rel = await require_verified_relationship(
+        db, parent_id=parent_user["_id"], student_id=student_id
+    )
+    assert verified_rel["status"] == "verified"
+
+    audit_events = await db.relationship_audit.find(
+        {"invitation_id": relationship["invitation_id"]}
+    ).to_list(length=10)
+    assert {e["action"] for e in audit_events} == {
+        "invitation_issued",
+        "invitation_consumed_registration",
+        "relationship_approved",
+    }

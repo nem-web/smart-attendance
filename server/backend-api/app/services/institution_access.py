@@ -4,6 +4,12 @@ from bson import ObjectId
 from fastapi import HTTPException
 
 GUARDIAN_MANAGE_PERMISSION = "guardian_relationships:manage"
+GUARDIAN_STAFF_ROLES = ("teacher", "admin")
+
+
+def normalize_email(email: str) -> str:
+    """Normalize emails for case-insensitive matching."""
+    return email.strip().lower()
 
 
 async def require_verified_user(db, user_id, role, *, session=None):
@@ -26,7 +32,9 @@ async def require_verified_user(db, user_id, role, *, session=None):
             detail="Invalid account",
         )
 
-    if user.get("role") != role or user.get("is_verified") is not True:
+    allowed_roles = (role,) if isinstance(role, str) else tuple(role)
+
+    if user.get("role") not in allowed_roles or user.get("is_verified") is not True:
         raise HTTPException(
             status_code=403,
             detail="Access denied",
@@ -56,9 +64,11 @@ async def require_institution_membership(db, user_id, *, session=None):
 
 
 async def require_guardian_staff(db, user_id, *, session=None):
-    """Require explicit permission to manage guardian links."""
+    """Require an authorized teacher or admin to manage guardian links."""
 
-    user = await require_verified_user(db, user_id, "teacher", session=session)
+    user = await require_verified_user(
+        db, user_id, GUARDIAN_STAFF_ROLES, session=session
+    )
 
     membership = await require_institution_membership(db, user["_id"], session=session)
 
