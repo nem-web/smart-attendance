@@ -43,7 +43,11 @@ from ...services.parent_invitation import consume_parent_invitation
 
 # from ...core.email import send_verification_email
 from ...core.email import BrevoEmailService
-from ...core.config import BACKEND_BASE_URL, RATE_LIMIT_REGISTER, RATE_LIMIT_LOGIN
+from ...core.config import (
+    RATE_LIMIT_LOGIN,
+    RATE_LIMIT_REGISTER,
+    build_verification_link,
+)
 from ...db.mongo import db
 from ...core.limiter import limiter, get_client_ip_for_rate_limit
 import logging
@@ -229,19 +233,16 @@ async def register(
             status_code=500, detail=f"Failed to create role-specific record: {str(e)}"
         )
 
-    # Build Verification link
-    verify_link = f"{BACKEND_BASE_URL}/auth/verify-email?token={verification_token}"
-
-    # send_verification_email(
-    #     to_email=payload.email,
-    #     verification_link=verify_link,
-    # )
-    background_tasks.add_task(
-        BrevoEmailService.send_verification_email,
-        payload.email,
-        payload.name,
-        verify_link,
-    )
+    # The account is kept when no link can be built, so the user can ask for
+    # another email once BACKEND_BASE_URL is configured.
+    verify_link = build_verification_link(verification_token)
+    if verify_link:
+        background_tasks.add_task(
+            BrevoEmailService.send_verification_email,
+            payload.email,
+            payload.name,
+            verify_link,
+        )
 
     logger.info(f"User registered successfully: {payload.email}")
 
@@ -769,6 +770,11 @@ async def resend_verification_email(
     verification_token = secrets.token_urlsafe(32)
     verification_expiry = datetime.now(timezone.utc) + timedelta(hours=24)
 
+    # Without a link to send, keep the token from the previous email working.
+    verify_link = build_verification_link(verification_token)
+    if not verify_link:
+        return generic_response
+
     await db.users.update_one(
         {"_id": user["_id"]},
         {
@@ -778,8 +784,6 @@ async def resend_verification_email(
             }
         },
     )
-
-    verify_link = f"{BACKEND_BASE_URL}/auth/verify-email?token={verification_token}"
 
     background_tasks.add_task(
         _send_resend_verification_email,
