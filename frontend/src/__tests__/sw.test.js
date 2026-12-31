@@ -122,6 +122,12 @@ describe("offline attendance sync", () => {
     expect(queued().size).toBe(0);
   });
 
+  it("still protects QR check-ins when a confirmation is synced later", async () => {
+    await login(tokenFor("teacher-a"));
+    await saveOfflineAttendance({ ...attendance, preserve_existing_present: true });
+    expect((await sync())[0].preserve_existing_present).toBe(true);
+  });
+
   it("keeps another account's attendance out of the sync and the count", async () => {
     const tokenA = tokenFor("teacher-a");
     const tokenB = tokenFor("teacher-b");

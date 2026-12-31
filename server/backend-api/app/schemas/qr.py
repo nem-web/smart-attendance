@@ -6,7 +6,7 @@ auto-generate OpenAPI docs for the new endpoints.
 """
 
 from pydantic import BaseModel, ConfigDict, Field
-from typing import Optional
+from typing import Literal, Optional
 
 
 # ── Request Bodies ──────────────────────────────────────────────
@@ -59,6 +59,11 @@ class QRMarkAttendanceResponse(BaseModel):
     )
     course_id: str
     student_id: str
+    method: Literal["qr", "qr_fallback"] = "qr"
+    fallback_reason: Optional[str] = Field(
+        default=None,
+        description="Technical failure that opened the QR fallback, if it was used",
+    )
 
 
 class QRErrorResponse(BaseModel):

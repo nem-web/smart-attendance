@@ -56,6 +56,9 @@ export default function LiveAttendanceModal({
   initialLocation = null,
   lostSession = false,
   endSessionTimeoutMs = 8000,
+  mode,
+  fallbackLabel = null,
+  facePresentIds = [],
 }) {
   const [scannedStudents, setScannedStudents] = useState([]);
   const [allStudents, setAllStudents] = useState(null);
@@ -134,7 +137,7 @@ export default function LiveAttendanceModal({
       if (!confirmation.current || !socketFlushedRef.current) {
         socket.emit(
           "join_session",
-          { sessionId, subjectId, ...teacherLocation },
+          { sessionId, subjectId, ...(mode && { mode }), ...teacherLocation },
           (ack) => {
             if (
               ack?.sessionId === sessionId &&
@@ -230,7 +233,7 @@ export default function LiveAttendanceModal({
       socket.off("connect", onConnect);
       socket.off("disconnect", onDisconnect);
     };
-  }, [socket, sessionId, subjectId, teacherLocation, atRiskRef]);
+  }, [socket, sessionId, subjectId, mode, teacherLocation, atRiskRef]);
 
   useEffect(() => () => { socket.disconnect(); }, [socket]);
 
@@ -299,7 +302,7 @@ export default function LiveAttendanceModal({
       }, Math.min(1500, endSessionTimeoutMs));
 
       socket.on("session_joined", onJoined);
-      socket.emit("join_session", { sessionId, subjectId, ...teacherLocation }, (ack) => {
+      socket.emit("join_session", { sessionId, subjectId, ...(mode && { mode }), ...teacherLocation }, (ack) => {
         if (
           ack?.sessionId === sessionId &&
           ack?.generation !== undefined &&
@@ -401,6 +404,7 @@ export default function LiveAttendanceModal({
       if (!confirmation.current) {
         const presentStudents = [];
         const absentStudents = [];
+        const recognised = new Set(facePresentIds);
 
         allStudents.forEach((student) => {
             const studentId = student.student_id || student.id;
@@ -425,7 +429,7 @@ export default function LiveAttendanceModal({
                 }
             }
 
-            if (scan && !isProxy) {
+            if ((scan && !isProxy) || recognised.has(studentId)) {
                 presentStudents.push(studentId);
             } else {
                 absentStudents.push(studentId);
@@ -517,6 +521,8 @@ export default function LiveAttendanceModal({
         status={status}
         scannedStudents={scannedStudents.filter(scan => enrolled.has(scan.student.id))}
         qr={qr}
+        fallbackLabel={fallbackLabel}
+        facePresentCount={facePresentIds.length}
         handleStopAndSave={handleStopAndSave}
         isSaving={isSaving}
         saveError={saveError}
@@ -527,7 +533,7 @@ export default function LiveAttendanceModal({
 
 function LiveAttendanceView({
   sessionId, subjectName, onClose, teacherLocation, allStudents, scannedStudents,
-  qr, handleStopAndSave, isSaving, status, saveError,
+  qr, handleStopAndSave, isSaving, status, saveError, fallbackLabel, facePresentCount,
 }) {
   const incomplete = status === "Interrupted";
   const [activeTab, setActiveTab] = useState("Present");
@@ -547,9 +553,16 @@ function LiveAttendanceView({
                 <span className="text-xs font-medium text-[var(--text-body)]">Session ID: {sessionId.slice(0, 8)}...</span>
                 <div className="px-3 py-1 rounded-full text-xs font-bold bg-[var(--primary)]/10 text-[var(--primary)] flex items-center gap-1.5 ">
                     <ShieldCheck size={14} fill="currentColor" className="text-[var(--primary)]/20" strokeWidth={2} />
-                    Secure QR mode
+                    {fallbackLabel ? "QR fallback" : "Secure QR mode"}
                 </div>
             </div>
+            {fallbackLabel && (
+              <p className="text-xs text-[var(--text-body)] mt-2">
+                {fallbackLabel}
+                {facePresentCount > 0 &&
+                  ` Students already recognised by face (${facePresentCount}) will be saved as present.`}
+              </p>
+            )}
           </div>
           <button 
             onClick={onClose}

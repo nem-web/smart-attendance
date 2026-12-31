@@ -62,6 +62,44 @@ subject and session. Live rooms are process-local. Run one API worker per
 deployment until room state, locking and event delivery are shared across
 workers. The ML service has no such restriction.
 
+## QR fallback for face sessions
+
+A live room has a mode, fixed when `join_session` creates it. The default,
+`qr`, is ordinary QR attendance and does not depend on the ML service. A `face`
+room refuses to issue or accept QR codes until its teacher allows the fallback
+and then opens it for a technical failure. Only the room's own teacher can send
+these Socket.IO events, and both need the room's current `generation`:
+
+| Event | Data | Answer |
+| --- | --- | --- |
+| `set_qr_fallback` | `sessionId`, `generation`, `enabled` | `ok`, `enabled` |
+| `open_qr_fallback` | `sessionId`, `generation`, `reason` | `ok`, `reason`, `source` |
+
+Disabling the fallback closes it at once, including for a code on display.
+
+| Reason | Meaning | Accepted when |
+| --- | --- | --- |
+| `ml_timeout` | The ML service did not answer in time | The server saw it |
+| `ml_unavailable` | The ML service is down, starting or not configured | The server saw it |
+| `ml_error` | The ML service answered with an error | The server saw it |
+| `camera_unavailable` | The teacher's camera cannot be used | The teacher's page reports it |
+| `network_interruption` | The teacher's page lost its connection | The teacher's page reports it |
+
+The server sees ML failures while it processes frames. If it has seen none, it
+checks the service's readiness when the teacher opens the fallback. It refuses
+a reason from the teacher's page within five seconds of a processed frame. An
+unrecognised face or a failed liveness check is a result, not a failure, and
+never opens the fallback.
+
+A fallback check-in needs the same signed code and registered device as any
+other. Its `attendance.method` and receipt `method` are `qr_fallback`. The
+receipt in `qr_attendance` also has a `fallback` object with the reason, its
+source (`server` or `teacher`), and how many failed liveness checks and
+unrecognised faces the session had. Those counts cover the whole session. They
+are for review and do not describe the student who scanned. The reason never
+affects `proxy_suspected`. A later teacher confirmation can replace
+`attendance.method`, so use the receipt as the lasting record.
+
 ## Staged migration and rollback
 
 1. Pause writes for the subject. Save a consistent snapshot of subjects,

@@ -196,6 +196,7 @@ async def record_marks(
                             "isProxy",
                             "latitude",
                             "longitude",
+                            "fallbackReason",
                         )
                         if key in scan
                     },

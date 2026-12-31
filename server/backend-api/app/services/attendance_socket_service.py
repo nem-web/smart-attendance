@@ -14,6 +14,7 @@ from bson import errors as bson_errors
 
 from app.core.config import ORIGINS, ML_CONFIDENT_THRESHOLD, ML_UNCERTAIN_THRESHOLD
 from app.db.mongo import db
+from app.services import qr_fallback
 from app.services.attendance_ledger import is_subject_teacher as _is_subject_teacher
 from app.services.attendance_ledger import record_marks
 from app.utils.jwt_token import decode_jwt
@@ -178,7 +179,10 @@ async def disconnect(sid):
 async def handle_join_session(sid, data):
     """
     Teacher joins a session room.
-    Data: { sessionId, subjectId, latitude, longitude }
+    Data: { sessionId, subjectId, latitude, longitude, mode }
+
+    The mode is "qr" by default. A "face" room issues QR codes only through the
+    fallback policy. The mode of a live room cannot change.
     """
     auth_user = _socket_users.get(sid)
     if not auth_user:
@@ -196,6 +200,13 @@ async def handle_join_session(sid, data):
             "scan_error", {"message": "Invalid session or subject ID"}, room=sid
         )
         return
+
+    mode = data.get("mode")
+    if mode is not None and (
+        not isinstance(mode, str) or mode not in qr_fallback.MODES
+    ):
+        await sio.emit("scan_error", {"message": "Invalid session mode"}, room=sid)
+        return {"ok": False, "message": "Invalid session mode"}
 
     subject_oid = ObjectId(str(subject_id))
     subject = await db.subjects.find_one(
@@ -223,8 +234,11 @@ async def handle_join_session(sid, data):
         if existing is not None:
             same_subject = existing.get("subjectId") == str(subject_oid)
             same_teacher = existing.get("teacher_id") == str(auth_user["user_id"])
-            if not same_subject or (
-                auth_user.get("role") != "admin" and not same_teacher
+            existing_mode = existing.get("mode", qr_fallback.MODE_QR)
+            if (
+                not same_subject
+                or (auth_user.get("role") != "admin" and not same_teacher)
+                or (mode is not None and mode != existing_mode)
             ):
                 await sio.emit("scan_error", {"message": "Forbidden"}, room=sid)
                 return {"ok": False, "message": "Forbidden"}
@@ -240,6 +254,8 @@ async def handle_join_session(sid, data):
             "subjectId": str(subject_oid),
             "teacher_id": str(auth_user["user_id"]),
             "teacher_sid": sid,
+            "mode": (existing or {}).get("mode") or mode or qr_fallback.MODE_QR,
+            "fallback": (existing or {}).get("fallback") or qr_fallback.new_policy(),
         }
 
         if session_id not in active_sessions:
@@ -266,7 +282,112 @@ def require_qr_session(session_id, subject_id, teacher_id, generation):
         or _session_generations.get(session_id) != generation
     ):
         raise HTTPException(403, "Inactive or mismatched QR session")
+    if not qr_fallback.allows_qr(live):
+        raise HTTPException(403, "QR fallback is not open for this face session")
     return live
+
+
+def _owned_face_room(auth_user, data):
+    """Return the caller's live face room, or None. Call under the session lock."""
+    session_id = data["sessionId"]
+    room = session_locations.get(session_id)
+    if (
+        not room
+        or room.get("mode") != qr_fallback.MODE_FACE
+        or room.get("teacher_id") != str(auth_user["user_id"])
+        or session_id in _closing_sessions
+        or _session_generations.get(session_id) != data.get("generation")
+    ):
+        return None
+    return room
+
+
+def _fallback_request_error(sid, data):
+    """Students, and callers without a session ID, never reach the policy."""
+    auth_user = _socket_users.get(sid)
+    if not auth_user or auth_user.get("role") not in ("teacher", "admin"):
+        return "Forbidden"
+    if not isinstance(data, dict) or not isinstance(data.get("sessionId"), str):
+        return "Session ID is required"
+    return None
+
+
+@sio.on("set_qr_fallback")
+async def handle_set_qr_fallback(sid, data):
+    """
+    Teacher allows or forbids QR fallback for their face session.
+    Data: { sessionId, generation, enabled }
+    """
+    if error := _fallback_request_error(sid, data):
+        return {"ok": False, "message": error}
+    if not isinstance(data.get("enabled"), bool):
+        return {"ok": False, "message": "enabled must be true or false"}
+
+    async with _acquire_session_lock(data["sessionId"]):
+        room = _owned_face_room(_socket_users.get(sid) or {"user_id": None}, data)
+        if room is None:
+            return {"ok": False, "message": "Face session not found"}
+        qr_fallback.set_enabled(room["fallback"], data["enabled"])
+    return {"ok": True, "enabled": data["enabled"]}
+
+
+@sio.on("open_qr_fallback")
+async def handle_open_qr_fallback(sid, data):
+    """
+    Teacher opens QR check-in after face attendance failed for a technical reason.
+    Data: { sessionId, generation, reason }
+
+    The reason is used only for the teacher's own camera and network.
+    """
+    from app.services.ml_client import ml_client  # local import to avoid circular
+
+    if error := _fallback_request_error(sid, data):
+        return {"ok": False, "message": error}
+    session_id = data["sessionId"]
+    auth_user = _socket_users[sid]
+
+    # Probe outside the lock, and only for a room that could use the answer.
+    room = _owned_face_room(auth_user, data)
+    probed = None
+    if (
+        room
+        and room["fallback"]["enabled"]
+        and not room["fallback"]["failure"]
+        and not qr_fallback.is_teacher_reported(data.get("reason"))
+    ):
+        probed = await ml_client.readiness_failure()
+
+    async with _acquire_session_lock(session_id):
+        room = _owned_face_room(auth_user, data)
+        if room is None:
+            return {"ok": False, "message": "Face session not found"}
+        policy = room["fallback"]
+        if not policy["enabled"]:
+            return {"ok": False, "message": "QR fallback is disabled for this session"}
+        if not qr_fallback.open_fallback(policy, data.get("reason"), probed):
+            return {
+                "ok": False,
+                "message": (
+                    "Face recognition is working. QR fallback is only for "
+                    "technical failures."
+                ),
+            }
+        details = qr_fallback.receipt(room)
+    logger.info("QR fallback opened for session %s: %s", session_id, details)
+    return {"ok": True, **details}
+
+
+def _frame_policy(session_id, subject_id, user_id):
+    """Return the fallback policy of the face room a frame belongs to, if any."""
+    room = session_locations.get(session_id) if isinstance(session_id, str) else None
+    if (
+        room
+        and room.get("mode") == qr_fallback.MODE_FACE
+        and room.get("subjectId") == str(subject_id)
+        and room.get("teacher_id") == str(user_id)
+    ):
+        return room["fallback"]
+    return None
 
 
 @sio.on("student_scan")
@@ -285,7 +406,8 @@ async def handle_process_frame(sid, data):
     Teacher emits webcam frame for ML face recognition.
     Data: { session_id, image (base64), subject_id, token }
     """
-    from app.services.ml_client import ml_client  # local import to avoid circular
+    # local import to avoid circular
+    from app.services.ml_client import MLServiceError, ml_client
 
     token = data.get("token")
     image_b64 = data.get("image")
@@ -331,6 +453,7 @@ async def handle_process_frame(sid, data):
 
     matched_results = []
     unmatched_results = []
+    policy = _frame_policy(data.get("session_id"), subject_id, user_id)
 
     try:
         # Strip data URL header if present
@@ -346,9 +469,14 @@ async def handle_process_frame(sid, data):
         )
 
         if not ml_response.get("success"):
+            if policy is not None:
+                policy["failure"] = qr_fallback.ML_ERROR
             await sio.emit(
                 "ml_error",
-                {"message": ml_response.get("error", "ML Error")},
+                {
+                    "message": ml_response.get("error", "ML Error"),
+                    "reason": qr_fallback.ML_ERROR,
+                },
                 room=sid,
             )
             return
@@ -363,6 +491,8 @@ async def handle_process_frame(sid, data):
         )
 
         if count == 0:
+            if policy is not None:
+                qr_fallback.record_frame(policy, [])
             await sio.emit(
                 "complete",
                 {
@@ -425,7 +555,7 @@ async def handle_process_frame(sid, data):
             )
 
             if not match_resp.get("success"):
-                raise RuntimeError(match_resp.get("error", "ML match failed"))
+                raise MLServiceError(match_resp.get("error") or "ML match failed")
 
             match_data = match_resp.get("match") or {}
             best_student_id = match_data.get("student_id")
@@ -494,6 +624,8 @@ async def handle_process_frame(sid, data):
                 room=sid,
             )
 
+        if policy is not None:
+            qr_fallback.record_frame(policy, unmatched_results)
         await sio.emit(
             "complete",
             {
@@ -507,7 +639,12 @@ async def handle_process_frame(sid, data):
 
     except Exception as exc:
         logger.error(f"Error processing frame for {sid}: {exc}", exc_info=True)
-        await sio.emit("ml_error", {"message": f"Processing failed: {exc}"}, room=sid)
+        error = {"message": f"Processing failed: {exc}"}
+        if isinstance(exc, MLServiceError):
+            error["reason"] = exc.reason
+            if policy is not None:
+                policy["failure"] = exc.reason
+        await sio.emit("ml_error", error, room=sid)
         await sio.emit(
             "complete",
             {
