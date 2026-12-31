@@ -22,9 +22,11 @@ docs/attendance-device-lifecycle.md.
 import base64
 import hashlib
 import logging
+import secrets
 from datetime import datetime, timedelta, timezone
 
 from bson import ObjectId
+from pydantic import ValidationError
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 import structlog
@@ -255,10 +257,127 @@ async def _emit_device_lifecycle_security_event(
 
 
 MAX_SECURITY_EVENT_RECONCILE_RETRIES = 10
+RECONCILE_BACKOFF_BASE_SECONDS = 5 * 60
+RECONCILE_BACKOFF_MAX_SECONDS = 60 * 60
+RECONCILE_BACKOFF_JITTER_PERCENT = 20
+
+
+class _InvalidDeviceAuditRecordError(ValueError):
+    """Stored legacy device audit record is permanently malformed or unsupported."""
+
+    def __init__(self, reason: str, message: str):
+        super().__init__(message)
+        self.reason = reason
+
+
+def _compute_reconcile_backoff(retry_count: int) -> timedelta:
+    """Compute capped exponential backoff with jitter (never exceeding max delay)."""
+    exponent = min(max(retry_count - 1, 0), 4)
+    base_delay = min(
+        RECONCILE_BACKOFF_MAX_SECONDS,
+        RECONCILE_BACKOFF_BASE_SECONDS * (2**exponent),
+    )
+    jitter_fraction = secrets.randbelow(RECONCILE_BACKOFF_JITTER_PERCENT + 1) / 100.0
+    delay_seconds = max(1.0, base_delay * (1.0 - jitter_fraction))
+    return timedelta(seconds=min(RECONCILE_BACKOFF_MAX_SECONDS, delay_seconds))
+
+
+def _validate_and_build_device_lifecycle_event(doc: dict) -> SecurityEventCreate:
+    """Validate stored legacy audit fields and build a SecurityEventCreate payload."""
+    if not isinstance(doc, dict):
+        raise _InvalidDeviceAuditRecordError(
+            "malformed_outbox_record", "Audit record must be a mapping"
+        )
+    audit_id = doc.get("_id")
+    if audit_id is None or not str(audit_id).strip():
+        raise _InvalidDeviceAuditRecordError(
+            "missing_mandatory_fields", "Audit record is missing _id"
+        )
+
+    audit_event = doc.get("event")
+    if audit_event not in ("enrolled", "replaced", "revoked"):
+        raise _InvalidDeviceAuditRecordError(
+            "unsupported_event_type", "Unsupported device audit event type"
+        )
+
+    user_id = doc.get("user_id")
+    if user_id is None or not str(user_id).strip():
+        raise _InvalidDeviceAuditRecordError(
+            "missing_mandatory_fields", "Audit record is missing user_id"
+        )
+
+    cred_hash = doc.get("credential_id_hash")
+    if not isinstance(cred_hash, str) or not cred_hash.strip():
+        raise _InvalidDeviceAuditRecordError(
+            "missing_mandatory_fields", "Audit record is missing credential_id_hash"
+        )
+
+    previous_hash = doc.get("previous_credential_id_hash")
+    if previous_hash is not None and not isinstance(previous_hash, str):
+        raise _InvalidDeviceAuditRecordError(
+            "malformed_outbox_record", "previous_credential_id_hash must be a string"
+        )
+
+    raw_created_at = doc.get("created_at")
+    if raw_created_at is None:
+        occurred_at = _now()
+    elif isinstance(raw_created_at, datetime):
+        occurred_at = (
+            raw_created_at.replace(tzinfo=timezone.utc)
+            if raw_created_at.tzinfo is None
+            else raw_created_at
+        )
+    else:
+        raise _InvalidDeviceAuditRecordError(
+            "malformed_outbox_record", "created_at must be a datetime"
+        )
+
+    try:
+        payload = _build_device_lifecycle_event(
+            audit_event=audit_event,
+            audit_id=str(audit_id),
+            occurred_at=occurred_at,
+            user_id=user_id,
+            cred_hash=cred_hash,
+            previous_hash=previous_hash,
+            cred_hmac_override=doc.get("security_event_credential_hmac"),
+            prev_hmac_override=doc.get("security_event_prev_credential_hmac"),
+        )
+    except SecurityAuditError:
+        raise
+    except (ValidationError, ValueError, TypeError, KeyError) as exc:
+        raise _InvalidDeviceAuditRecordError(
+            "invalid_security_event_payload",
+            "Audit record cannot be converted into a valid SecurityEventCreate payload",
+        ) from exc
+
+    if payload is None:
+        raise _InvalidDeviceAuditRecordError(
+            "unsupported_event_type", "Unsupported device audit event type"
+        )
+    return payload
+
+
+_CLEAR_AUDIT_FAILURE_FIELDS = {
+    "security_event_sync_failed": "",
+    "security_event_sync_error": "",
+    "security_event_next_retry_at": "",
+    "security_event_retry_count": "",
+    "security_event_permanently_failed": "",
+    "security_event_quarantined": "",
+    "security_event_quarantine_reason": "",
+    "security_event_quarantine_classification": "",
+    "security_event_quarantined_at": "",
+}
 
 
 async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict:
-    """Reconcile legacy `attendance_device_audit` records missing security events."""
+    """Reconcile legacy `attendance_device_audit` records missing security events.
+
+    Transient infrastructure/persistence failures remain retryable indefinitely
+    with capped exponential backoff and jitter. Only structurally invalid or
+    unsupported legacy records are quarantined for manual replay.
+    """
     synced = 0
     failed = 0
     now = _now()
@@ -268,7 +387,7 @@ async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict
             {
                 "event": {"$in": ["enrolled", "replaced", "revoked"]},
                 "security_event_synced": {"$ne": True},
-                "security_event_permanently_failed": {"$ne": True},
+                "security_event_quarantined": {"$ne": True},
                 "$or": [
                     {"security_event_next_retry_at": {"$exists": False}},
                     {"security_event_next_retry_at": {"$lte": now}},
@@ -283,22 +402,8 @@ async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict
             break
         processed += 1
         audit_id = str(doc["_id"])
-        occurred_at = doc.get("created_at") or _now()
-        if occurred_at.tzinfo is None:
-            occurred_at = occurred_at.replace(tzinfo=timezone.utc)
         try:
-            payload = _build_device_lifecycle_event(
-                audit_event=doc["event"],
-                audit_id=audit_id,
-                occurred_at=occurred_at,
-                user_id=doc["user_id"],
-                cred_hash=doc["credential_id_hash"],
-                previous_hash=doc.get("previous_credential_id_hash"),
-                cred_hmac_override=doc.get("security_event_credential_hmac"),
-                prev_hmac_override=doc.get("security_event_prev_credential_hmac"),
-            )
-            if payload is None:
-                continue
+            payload = _validate_and_build_device_lifecycle_event(doc)
             result = await append_security_event(
                 db,
                 payload,
@@ -312,37 +417,110 @@ async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict
                         "security_event_id": result.event_id,
                         "security_event_synced_at": _now(),
                     },
-                    "$unset": {
-                        "security_event_sync_failed": "",
-                        "security_event_sync_error": "",
-                        "security_event_next_retry_at": "",
-                        "security_event_retry_count": "",
-                    },
+                    "$unset": _CLEAR_AUDIT_FAILURE_FIELDS,
                 },
             )
             synced += 1
+        except _InvalidDeviceAuditRecordError as exc:
+            failed += 1
+            quarantined_at = _now()
+            await db[AUDIT].update_one(
+                {"_id": doc["_id"]},
+                {
+                    "$set": {
+                        "security_event_synced": False,
+                        "security_event_sync_failed": True,
+                        "security_event_permanently_failed": True,
+                        "security_event_quarantined": True,
+                        "security_event_quarantine_reason": exc.reason,
+                        "security_event_quarantine_classification": (
+                            "permanent_invalid_record"
+                        ),
+                        "security_event_quarantined_at": quarantined_at,
+                        "security_event_sync_error": type(exc).__name__,
+                    }
+                },
+            )
+            audit_logger.error(
+                "device_security_audit_record_quarantined",
+                audit_id=audit_id,
+                reason=exc.reason,
+                error_type=type(exc).__name__,
+            )
         except (SecurityAuditError, Exception) as exc:
             failed += 1
             next_retries = int(doc.get("security_event_retry_count") or 0) + 1
-            backoff_minutes = min(60, 5 * (2 ** min(next_retries - 1, 4)))
+            backoff_delta = _compute_reconcile_backoff(next_retries)
             fail_update = {
                 "security_event_synced": False,
                 "security_event_sync_failed": True,
                 "security_event_sync_error": type(exc).__name__,
                 "security_event_retry_count": next_retries,
-                "security_event_next_retry_at": _now()
-                + timedelta(minutes=backoff_minutes),
+                "security_event_next_retry_at": _now() + backoff_delta,
             }
-            if next_retries >= MAX_SECURITY_EVENT_RECONCILE_RETRIES:
-                fail_update["security_event_permanently_failed"] = True
-            await db[AUDIT].update_one({"_id": doc["_id"]}, {"$set": fail_update})
+            await db[AUDIT].update_one(
+                {"_id": doc["_id"]},
+                {
+                    "$set": fail_update,
+                    "$unset": {"security_event_permanently_failed": ""},
+                },
+            )
             audit_logger.error(
                 "device_security_audit_reconcile_failed",
                 audit_id=audit_id,
                 error_type=type(exc).__name__,
                 retry_count=next_retries,
             )
-    return {"processed": processed, "synced": synced, "failed": failed}
+    return {
+        "processed": processed,
+        "synced": synced,
+        "failed": failed,
+    }
+
+
+async def replay_quarantined_device_security_event(db, audit_id: str) -> dict:
+    """Controlled internal replay for a quarantined `attendance_device_audit` row.
+
+    Selects the existing record by its trusted database ID, validates its stored
+    fields, preserves original timestamps/HMACs/correlation/idempotency metadata,
+    and clears quarantine state only after `append_security_event` succeeds.
+    """
+    lookup_id = ObjectId(audit_id) if ObjectId.is_valid(audit_id) else audit_id
+    doc = await db[AUDIT].find_one({"_id": lookup_id})
+    if doc is None:
+        raise LookupError(f"Device audit record {audit_id} not found")
+
+    if doc.get("security_event_synced") is True and doc.get("security_event_id"):
+        return {
+            "audit_id": str(doc["_id"]),
+            "event_id": doc["security_event_id"],
+            "replayed": True,
+            "already_synced": True,
+        }
+
+    payload = _validate_and_build_device_lifecycle_event(doc)
+    result = await append_security_event(
+        db,
+        payload,
+        server_correlation_id=doc.get("security_correlation_id"),
+    )
+    await db[AUDIT].update_one(
+        {"_id": doc["_id"]},
+        {
+            "$set": {
+                "security_event_synced": True,
+                "security_event_id": result.event_id,
+                "security_event_synced_at": _now(),
+            },
+            "$unset": _CLEAR_AUDIT_FAILURE_FIELDS,
+        },
+    )
+    return {
+        "audit_id": str(doc["_id"]),
+        "event_id": result.event_id,
+        "replayed": result.replayed,
+        "already_synced": False,
+    }
 
 
 async def emit_device_auth_rejection_event(

@@ -1,7 +1,7 @@
 """Unit tests for Stage 2.3.1 WebAuthn & attendance-device security-event bridge."""
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -22,16 +22,22 @@ from app.schemas.attendance_security_event import (
 from app.services.attendance_device_service import (
     AUDIT,
     REGISTRY,
+    RECONCILE_BACKOFF_MAX_SECONDS,
     AttendanceDeviceConflict,
+    _compute_reconcile_backoff,
     credential_id_hash,
     emit_device_auth_rejection_event,
     enroll_or_replace,
     get_status,
     hmac_digest,
     reconcile_pending_device_security_events,
+    replay_quarantined_device_security_event,
     revoke_active,
 )
-from app.services.security_audit import SECURITY_EVENTS_COLLECTION
+from app.services.security_audit import (
+    SECURITY_EVENTS_COLLECTION,
+    compute_idempotency_fingerprint,
+)
 
 _TEST_IDEMPOTENCY_KEY = "device-test-stable-idem-hmac-key-32bytes!"
 _TEST_HMAC_KEY = "device-test-pseudonym-hmac-key-32bytes!!"
@@ -529,3 +535,272 @@ async def test_failed_reconcile_row_backs_off_without_blocking_newer_rows():
     assert r2 == {"processed": 1, "synced": 1, "failed": 0}
     good_doc = db._db[AUDIT].find_one({"_id": good_id})
     assert good_doc["security_event_synced"] is True
+
+
+@pytest.mark.asyncio
+async def test_transient_and_unknown_failures_remain_retryable_past_10_attempts_and_recover():
+    db = _Db()
+    user = _user(db)
+    now = datetime.now(timezone.utc)
+    audit_id = ObjectId()
+    cred_hash = credential_id_hash(b"transient-cred")
+
+    db._db[AUDIT].insert_one(
+        {
+            "_id": audit_id,
+            "event": "enrolled",
+            "user_id": user["_id"],
+            "credential_id_hash": cred_hash,
+            "created_at": now,
+            "security_event_retry_count": 9,
+        }
+    )
+
+    # Attempt 10: PyMongoError -> still retryable, never permanently failed.
+    with patch(
+        "app.services.attendance_device_service.append_security_event",
+        new=AsyncMock(side_effect=PyMongoError("temporary mongodb outage")),
+    ):
+        r10 = await reconcile_pending_device_security_events(db)
+        assert r10 == {"processed": 1, "synced": 0, "failed": 1}
+
+    doc_10 = db._db[AUDIT].find_one({"_id": audit_id})
+    assert doc_10["security_event_retry_count"] == 10
+    assert doc_10.get("security_event_permanently_failed") is not True
+    assert doc_10.get("security_event_quarantined") is not True
+
+    # Make due and hit attempt 11 with an unknown/unexpected RuntimeError.
+    db._db[AUDIT].update_one(
+        {"_id": audit_id},
+        {"$set": {"security_event_next_retry_at": now - timedelta(seconds=1)}},
+    )
+    with patch(
+        "app.services.attendance_device_service.append_security_event",
+        new=AsyncMock(side_effect=RuntimeError("unexpected runtime error")),
+    ):
+        r11 = await reconcile_pending_device_security_events(db)
+        assert r11 == {"processed": 1, "synced": 0, "failed": 1}
+
+    doc_11 = db._db[AUDIT].find_one({"_id": audit_id})
+    assert doc_11["security_event_retry_count"] == 11
+    assert doc_11.get("security_event_permanently_failed") is not True
+    assert doc_11.get("security_event_quarantined") is not True
+
+    # Once MongoDB recovers and next_retry_at is due, attempt 12 succeeds!
+    db._db[AUDIT].update_one(
+        {"_id": audit_id},
+        {"$set": {"security_event_next_retry_at": now - timedelta(seconds=1)}},
+    )
+    r12 = await reconcile_pending_device_security_events(db)
+    assert r12 == {"processed": 1, "synced": 1, "failed": 0}
+    doc_12 = db._db[AUDIT].find_one({"_id": audit_id})
+    assert doc_12["security_event_synced"] is True
+    assert "security_event_retry_count" not in doc_12
+    assert "security_event_next_retry_at" not in doc_12
+    assert db._db[SECURITY_EVENTS_COLLECTION].count_documents({}) == 1
+
+
+def test_reconcile_backoff_grows_with_jitter_and_respects_max_cap():
+    d1 = _compute_reconcile_backoff(1)
+    d4 = _compute_reconcile_backoff(4)
+    d50 = _compute_reconcile_backoff(50)
+
+    assert d1.total_seconds() >= 240.0  # 5m * 0.8
+    assert d1.total_seconds() <= 300.0  # 5m
+    assert d4 > d1
+    assert d4.total_seconds() <= RECONCILE_BACKOFF_MAX_SECONDS
+    assert d50.total_seconds() <= RECONCILE_BACKOFF_MAX_SECONDS
+    assert d50.total_seconds() >= RECONCILE_BACKOFF_MAX_SECONDS * 0.8
+
+
+@pytest.mark.asyncio
+async def test_malformed_record_is_quarantined_and_excluded_from_auto_retries():
+    db = _Db()
+    now = datetime.now(timezone.utc)
+    bad_id = ObjectId()
+
+    db._db[AUDIT].insert_one(
+        {
+            "_id": bad_id,
+            "event": "enrolled",
+            "user_id": ObjectId(),
+            "credential_id_hash": "",  # Missing mandatory credential_id_hash
+            "created_at": now,
+            "security_event_retry_count": 0,
+        }
+    )
+
+    r1 = await reconcile_pending_device_security_events(db)
+    assert r1 == {"processed": 1, "synced": 0, "failed": 1}
+
+    bad_doc = db._db[AUDIT].find_one({"_id": bad_id})
+    assert bad_doc is not None
+    assert bad_doc["security_event_quarantined"] is True
+    assert bad_doc["security_event_permanently_failed"] is True
+    assert bad_doc["security_event_quarantine_reason"] == "missing_mandatory_fields"
+    assert (
+        bad_doc["security_event_quarantine_classification"]
+        == "permanent_invalid_record"
+    )
+    assert bad_doc.get("security_event_quarantined_at") is not None
+
+    # Subsequent automatic scheduler runs skip the quarantined record.
+    r2 = await reconcile_pending_device_security_events(db)
+    assert r2 == {"processed": 0, "synced": 0, "failed": 0}
+
+
+@pytest.mark.asyncio
+async def test_manual_replay_restores_quarantined_record_idempotently_and_preserves_metadata():
+    db = _Db()
+    user = _user(db)
+    occurred_at = datetime(2026, 12, 31, 10, 0, 0, tzinfo=timezone.utc)
+    audit_id = ObjectId()
+    cred_hash = credential_id_hash(b"replay-cred")
+    prev_hash = credential_id_hash(b"replay-prev-cred")
+    saved_hmac = hmac_digest(cred_hash, purpose="device_credential")
+    saved_prev_hmac = hmac_digest(prev_hash, purpose="device_credential")
+
+    db._db[AUDIT].insert_one(
+        {
+            "_id": audit_id,
+            "event": "replaced",
+            "user_id": user["_id"],
+            "credential_id_hash": cred_hash,
+            "previous_credential_id_hash": prev_hash,
+            "created_at": occurred_at,
+            "security_correlation_id": "corr-quarantine-replay-1",
+            "security_event_credential_hmac": saved_hmac,
+            "security_event_prev_credential_hmac": saved_prev_hmac,
+            "security_event_synced": False,
+            "security_event_permanently_failed": True,
+            "security_event_quarantined": True,
+            "security_event_quarantine_reason": "manual_hold",
+            "security_event_quarantine_classification": "permanent_invalid_record",
+            "security_event_quarantined_at": occurred_at,
+        }
+    )
+
+    # Failed replay leaves quarantine state intact.
+    with patch(
+        "app.services.attendance_device_service.append_security_event",
+        new=AsyncMock(side_effect=PyMongoError("db still down")),
+    ):
+        with pytest.raises(PyMongoError):
+            await replay_quarantined_device_security_event(db, str(audit_id))
+
+    still_q = db._db[AUDIT].find_one({"_id": audit_id})
+    assert still_q["security_event_quarantined"] is True
+    assert still_q["security_event_permanently_failed"] is True
+    assert still_q["security_event_quarantine_reason"] == "manual_hold"
+
+    # Successful replay clears quarantine and preserves HMAC/correlation/idempotency.
+    res1 = await replay_quarantined_device_security_event(db, str(audit_id))
+    assert res1["already_synced"] is False
+    assert res1["replayed"] is False
+
+    events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(events) == 1
+    ev = events[0]
+    assert ev["correlation_id"] == "corr-quarantine-replay-1"
+    assert ev["metadata"]["credential_id_hmac"] == saved_hmac
+    assert ev["metadata"]["previous_credential_id_hmac"] == saved_prev_hmac
+
+    cleared = db._db[AUDIT].find_one({"_id": audit_id})
+    assert cleared["security_event_synced"] is True
+    assert cleared["security_event_id"] == ev["event_id"]
+    assert "security_event_quarantined" not in cleared
+    assert "security_event_permanently_failed" not in cleared
+    assert "security_event_quarantine_reason" not in cleared
+
+    # Repeating replay is idempotent and does not duplicate.
+    res2 = await replay_quarantined_device_security_event(db, str(audit_id))
+    assert res2["already_synced"] is True
+    assert res2["event_id"] == ev["event_id"]
+    assert db._db[SECURITY_EVENTS_COLLECTION].count_documents({}) == 1
+
+
+@pytest.mark.asyncio
+async def test_legacy_permanently_failed_without_quarantine_is_retried_and_recovers():
+    db = _Db()
+    user = _user(db)
+    occurred_at = datetime(2026, 12, 30, 8, 30, 0, tzinfo=timezone.utc)
+    legacy_id = ObjectId()
+    quarantined_id = ObjectId()
+    cred_hash = credential_id_hash(b"legacy-perm-failed-cred")
+    saved_hmac = hmac_digest(cred_hash, purpose="device_credential")
+
+    # Legacy record from old 10-attempt cutoff: no security_event_quarantined marker.
+    db._db[AUDIT].insert_one(
+        {
+            "_id": legacy_id,
+            "event": "enrolled",
+            "user_id": user["_id"],
+            "credential_id_hash": cred_hash,
+            "created_at": occurred_at,
+            "security_correlation_id": "corr-legacy-perm-1",
+            "security_event_credential_hmac": saved_hmac,
+            "security_event_synced": False,
+            "security_event_sync_failed": True,
+            "security_event_permanently_failed": True,
+            "security_event_retry_count": 10,
+            "security_event_next_retry_at": occurred_at,
+        }
+    )
+    # Explicitly quarantined record must remain excluded from automatic retry.
+    db._db[AUDIT].insert_one(
+        {
+            "_id": quarantined_id,
+            "event": "enrolled",
+            "user_id": user["_id"],
+            "credential_id_hash": "",
+            "created_at": occurred_at,
+            "security_event_synced": False,
+            "security_event_permanently_failed": True,
+            "security_event_quarantined": True,
+            "security_event_quarantine_reason": "missing_mandatory_fields",
+        }
+    )
+
+    # First retry encounters another transient DB error: legacy record is retried,
+    # quarantined record is skipped.
+    with patch(
+        "app.services.attendance_device_service.append_security_event",
+        new=AsyncMock(side_effect=PyMongoError("transient db error")),
+    ):
+        r1 = await reconcile_pending_device_security_events(db)
+        assert r1 == {"processed": 1, "synced": 0, "failed": 1}
+
+    after_fail = db._db[AUDIT].find_one({"_id": legacy_id})
+    assert after_fail["security_event_retry_count"] == 11
+    assert "security_event_permanently_failed" not in after_fail
+
+    # Once due and DB recovers, legacy record syncs and clears stale failure fields.
+    db._db[AUDIT].update_one(
+        {"_id": legacy_id},
+        {"$set": {"security_event_next_retry_at": occurred_at}},
+    )
+    r2 = await reconcile_pending_device_security_events(db)
+    assert r2 == {"processed": 1, "synced": 1, "failed": 0}
+
+    synced_doc = db._db[AUDIT].find_one({"_id": legacy_id})
+    assert synced_doc["security_event_synced"] is True
+    assert "security_event_permanently_failed" not in synced_doc
+    assert "security_event_sync_failed" not in synced_doc
+    assert "security_event_retry_count" not in synced_doc
+    assert "security_event_next_retry_at" not in synced_doc
+
+    events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(events) == 1
+    assert events[0]["correlation_id"] == "corr-legacy-perm-1"
+    assert events[0]["metadata"]["credential_id_hmac"] == saved_hmac
+    expected_fp, _ = compute_idempotency_fingerprint(
+        source="attendance_device_service",
+        raw_idempotency_key=f"device:enrolled:{legacy_id}",
+    )
+    assert events[0]["idempotency_fingerprint"] == expected_fp
+
+    # Quarantined record remains untouched and excluded; re-running is a no-op.
+    r3 = await reconcile_pending_device_security_events(db)
+    assert r3 == {"processed": 0, "synced": 0, "failed": 0}
+    q_doc = db._db[AUDIT].find_one({"_id": quarantined_id})
+    assert q_doc["security_event_quarantined"] is True
