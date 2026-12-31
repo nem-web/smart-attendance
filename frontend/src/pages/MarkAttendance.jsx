@@ -30,6 +30,8 @@ import api from "../api/axiosClient";
 import StartAttendanceModal from "../components/attendance/StartAttendanceModal";
 import socket from "../socket";
 import { useMlReadiness } from "../hooks/useMlReadiness";
+import useQrFallback from "../hooks/useQrFallback";
+import QrFallbackPanel from "../components/attendance/QrFallbackPanel";
 
 export default function MarkAttendance() {
   const { t } = useTranslation();
@@ -54,6 +56,21 @@ export default function MarkAttendance() {
 
   const [showQRModal, setShowQRModal] = useState(false);
   const [sessionId, setSessionId] = useState(null);
+
+  // Identifies this class's face session to the server.
+  const [faceSessionId, setFaceSessionId] = useState(null);
+  // Why the QR view is open as a fallback, or null for an ordinary QR session.
+  const [fallbackReason, setFallbackReason] = useState(null);
+  // Set once QR check-ins may exist, so a face confirmation cannot undo them.
+  const fallbackUsedRef = useRef(false);
+  const [cameraFailed, setCameraFailed] = useState(false);
+  const [connectionLost, setConnectionLost] = useState(false);
+  // Outcome of the last frame: null before the first one, "ok", or a reason.
+  const [frameOutcome, setFrameOutcome] = useState(null);
+  const fallbackOpen = showQRModal && fallbackReason !== null;
+  const qrFallback = useQrFallback(
+    faceSessionId, selectedSubject, !attendanceSubmitted && !fallbackOpen
+  );
   
   const videoConstraints = {
     width: 1280,
@@ -250,9 +267,9 @@ export default function MarkAttendance() {
   const frameInFlightRef = useRef(false);
 
   useEffect(() => {
-    if (!selectedSubject || attendanceSubmitted) return;
+    // The QR view takes over the class while a fallback is open.
+    if (!selectedSubject || attendanceSubmitted || fallbackOpen) return;
 
-    const mlSessionId = `mk-${Date.now()}`;
     const token = localStorage.getItem("token");
 
     if (!token) {
@@ -266,6 +283,7 @@ export default function MarkAttendance() {
     };
 
     const onDisconnect = () => {
+      setConnectionLost(true);
       frameInFlightRef.current = false;
       setIsMlProcessing(false);
     };
@@ -294,7 +312,11 @@ export default function MarkAttendance() {
       }
     };
 
-    const onComplete = () => {
+    const onComplete = (data) => {
+      if (data?.status === "complete") {
+        setFrameOutcome("ok");
+        setConnectionLost(false);
+      }
       frameInFlightRef.current = false;
       setIsMlProcessing(false);
     };
@@ -302,6 +324,8 @@ export default function MarkAttendance() {
     const onMlError = (data) => {
       frameInFlightRef.current = false;
       setIsMlProcessing(false);
+      // Only a technical failure has a reason. See qr_fallback.py.
+      if (data.reason) setFrameOutcome(data.reason);
       console.error("Socket ML error:", data.message);
     };
 
@@ -333,7 +357,7 @@ export default function MarkAttendance() {
         if (image) {
           frameInFlightRef.current = true;
           socket.emit("process_frame", {
-            session_id: mlSessionId,
+            session_id: faceSessionId,
             image,
             subject_id: selectedSubject,
             token,
@@ -353,7 +377,39 @@ export default function MarkAttendance() {
       socket.off("ml_error", onMlError);
       socket.off("frame_skipped", onFrameSkipped);
     };
-  }, [selectedSubject, attendanceSubmitted]);
+  }, [selectedSubject, attendanceSubmitted, faceSessionId, fallbackOpen]);
+
+  const getFaceFailure = () => {
+    if (cameraFailed) return "camera_unavailable";
+    if (isOffline || connectionLost) return "network_interruption";
+    if (frameOutcome) return frameOutcome === "ok" ? null : frameOutcome;
+    return mlReadinessStatus === "unavailable" ? "ml_unavailable" : null;
+  };
+  const faceFailure = getFaceFailure();
+
+  const identityIssue = ["spoof", "unknown"].find((result) =>
+    detections.some((face) => face.status === result));
+
+  const handleToggleFallback = async (allow) => {
+    const result = await qrFallback.setEnabled(allow);
+    if (!result.ok && !result.stale) {
+      toast.error(result.message || t('mark_attendance.qr_fallback.no_answer'));
+    }
+  };
+
+  const handleOpenFallback = async () => {
+    const result = await qrFallback.open(faceFailure);
+    // The teacher chose another class or date while the server was answering.
+    if (result.stale) return;
+    if (!result.ok) {
+      toast.error(result.message || t('mark_attendance.qr_fallback.no_answer'));
+      return;
+    }
+    fallbackUsedRef.current = true;
+    setFallbackReason(result.reason);
+    setSessionId(faceSessionId);
+    setShowQRModal(true);
+  };
 
   const presentStudents = Object.values(attendanceMap)
     .filter((s) => s.status === "present")
@@ -382,6 +438,7 @@ export default function MarkAttendance() {
       date: selectedDate,
       present_students: presentStudents.map((s) => s.studentId),
       absent_students: absentStudents.map((s) => s.studentId),
+      ...(fallbackUsedRef.current && { preserve_existing_present: true }),
     };
 
     if (!navigator.onLine) {
@@ -441,6 +498,7 @@ export default function MarkAttendance() {
                   alert(t('mark_attendance.alerts.select_subject_first'));
                   return;
                 }
+                setFallbackReason(null);
                 setSessionId(`${selectedSubject}-${Date.now()}`);
                 setShowQRModal(true);
               }}
@@ -467,7 +525,16 @@ export default function MarkAttendance() {
           <StartAttendanceModal 
             sessionId={sessionId}
             subjectId={selectedSubject}
-            onClose={() => setShowQRModal(false)} 
+            onClose={() => setShowQRModal(false)}
+            {...(fallbackOpen && {
+              mode: "face",
+              fallbackLabel: t(`mark_attendance.qr_fallback.reasons.${fallbackReason}`),
+              facePresentIds: presentStudents.map((s) => s.studentId),
+              onSaved: () => {
+                qrFallback.markClosed();
+                setAttendanceSubmitted(true);
+              },
+            })}
           />
         )}
 
@@ -481,6 +548,10 @@ export default function MarkAttendance() {
                   setSelectedSubject(e.target.value);
                   setAttendanceSubmitted(false);
                   setDetections([]);
+                  setFaceSessionId(`mk-${Date.now()}`);
+                  setFrameOutcome(null);
+                  setConnectionLost(false);
+                  fallbackUsedRef.current = false;
                 }}
                 className="w-full p-2.5 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] outline-none focus:ring-2 focus:ring-[var(--primary)]"
               >
@@ -497,7 +568,11 @@ export default function MarkAttendance() {
             <input 
               type="date" 
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value || toLocalDate())}
+              onChange={(e) => {
+                setSelectedDate(e.target.value || toLocalDate());
+                // A face session belongs to one class on one date.
+                if (selectedSubject) setFaceSessionId(`mk-${Date.now()}`);
+              }}
               className="w-full p-2.5 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] outline-none focus:ring-2 focus:ring-[var(--primary)]" 
             />
           </div>
@@ -533,6 +608,8 @@ export default function MarkAttendance() {
                 width={1280}
                 height={720}
                 mirrored={true}
+                onUserMedia={() => setCameraFailed(false)}
+                onUserMediaError={() => setCameraFailed(true)}
                 className="w-full h-full object-contain"
               />
 
@@ -569,6 +646,18 @@ export default function MarkAttendance() {
                 </div>
               </div>
             </div>
+
+            {/* QR codes are valid only for today's class. */}
+            {selectedSubject && !attendanceSubmitted && selectedDate === toLocalDate() && (
+              <QrFallbackPanel
+                enabled={qrFallback.enabled}
+                busy={qrFallback.busy}
+                failure={faceFailure}
+                identityIssue={identityIssue}
+                onToggle={handleToggleFallback}
+                onOpen={handleOpenFallback}
+              />
+            )}
           </div>
 
           {/* RIGHT: DETECTED STUDENTS LIST (4 cols) */}

@@ -10,7 +10,13 @@ from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
 from app.api.routes.auth import router
+from app.core import config
 from app.core.limiter import limiter
+
+
+@pytest.fixture(autouse=True)
+def backend_base_url(monkeypatch):
+    monkeypatch.setattr(config, "BACKEND_BASE_URL", "http://localhost:8000")
 
 
 @pytest.fixture(autouse=True)
@@ -345,3 +351,68 @@ def test_resend_response_is_sent_before_email_delivery(mock_deps):
 
     finally:
         limiter.enabled = original
+
+
+# ---- Issue #685: links must reach the mounted /api/auth/verify-email route ----
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "http://localhost:8000",
+        "http://localhost:8000/",
+        "http://localhost:8000/api",
+        "http://localhost:8000/api/",
+        " http://localhost:8000 ",
+    ],
+)
+def test_verification_link_has_exactly_one_api_prefix(monkeypatch, base_url):
+    monkeypatch.setattr(config, "BACKEND_BASE_URL", base_url)
+
+    assert (
+        config.build_verification_link("tok")
+        == "http://localhost:8000/api/auth/verify-email?token=tok"
+    )
+
+
+@pytest.mark.parametrize("base_url", [None, "", "   ", "/", "/api"])
+def test_verification_link_reports_missing_base_url(monkeypatch, caplog, base_url):
+    monkeypatch.setattr(config, "BACKEND_BASE_URL", base_url)
+
+    assert config.build_verification_link("tok") is None
+    assert "BACKEND_BASE_URL is not set" in caplog.text
+
+
+def test_resend_emails_the_mounted_route(client, mock_deps, monkeypatch):
+    monkeypatch.setattr(config, "BACKEND_BASE_URL", "https://api.example.com/")
+    mock_db, mock_brevo = mock_deps
+    mock_db.users.find_one = AsyncMock(
+        return_value={"_id": "user123", "name": "Test User", "is_verified": False}
+    )
+    mock_db.users.update_one = AsyncMock()
+    mock_brevo.send_verification_email = AsyncMock()
+
+    client.post("/auth/resend-verification", params={"email": "user@example.com"})
+
+    token = mock_db.users.update_one.call_args[0][1]["$set"]["verification_token"]
+    link = mock_brevo.send_verification_email.call_args.kwargs["verification_link"]
+    assert link == f"https://api.example.com/api/auth/verify-email?token={token}"
+
+
+def test_resend_without_base_url_keeps_the_old_token(client, mock_deps, monkeypatch):
+    monkeypatch.setattr(config, "BACKEND_BASE_URL", None)
+    mock_db, mock_brevo = mock_deps
+    mock_db.users.find_one = AsyncMock(
+        return_value={"_id": "user123", "name": "Test User", "is_verified": False}
+    )
+    mock_db.users.update_one = AsyncMock()
+    mock_brevo.send_verification_email = AsyncMock()
+
+    response = client.post(
+        "/auth/resend-verification", params={"email": "user@example.com"}
+    )
+
+    # Same answer as for any other address, so nothing leaks about the account.
+    assert response.status_code == 200
+    mock_db.users.update_one.assert_not_called()
+    mock_brevo.send_verification_email.assert_not_called()

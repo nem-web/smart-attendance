@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
+import { getHomeRouteForRole } from "../utils/auth";
 import { updateOfflineSession } from "../utils/offlineStorage";
 import { removeBrowserPushSubscription } from "../utils/pushSubscription";
 
@@ -31,8 +32,10 @@ export default function OAuthCallback() {
       hashParams.get("name") || queryParams.get("name") || null;
 
 
-    if (!token || !role) {
-      // Nothing to do — go back to login (or show error)
+    const homeRoute = getHomeRouteForRole(role);
+
+    if (!token || homeRoute === "/login") {
+      // No token or no usable role: go back to login without storing a session
       navigate("/login");
       return;
     }
@@ -64,8 +67,7 @@ export default function OAuthCallback() {
     window.history.replaceState({}, document.title, cleanUrl);
 
     // Navigate to role-based dashboard
-    if (role === "teacher") navigate("/dashboard");
-    else navigate("/student-dashboard");
+    navigate(homeRoute);
   }, [navigate]);
 
   return <div>Signing you in…</div>;

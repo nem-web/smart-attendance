@@ -1,8 +1,12 @@
+import logging
 import os
 from pathlib import Path
+from urllib.parse import quote
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings
 from typing import List
+
+logger = logging.getLogger(__name__)
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 # config.py is in app/core/, so go up 2 levels to backend-api/
@@ -58,6 +62,22 @@ if not settings.JWT_SECRET:
 # SMTP_PASS = os.getenv("SMTP_PASS")
 
 BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL")
+
+
+def build_verification_link(token: str) -> str | None:
+    """Return the public email verification URL, or None if it cannot be built.
+
+    Accepts a base URL with or without a trailing slash or the /api prefix.
+    """
+    base_url = (BACKEND_BASE_URL or "").strip().rstrip("/").removesuffix("/api")
+    base_url = base_url.rstrip("/")
+    if not base_url:
+        logger.error(
+            "BACKEND_BASE_URL is not set: verification emails cannot be sent. "
+            "Set it to the public URL of this API, such as https://api.example.com"
+        )
+        return None
+    return f"{base_url}/api/auth/verify-email?token={quote(token, safe='')}"
 
 
 class BrevoSettings(BaseSettings):

@@ -97,4 +97,7 @@ def decode_qr_token(token: str) -> dict:
             ],
         },
     )
+    now_s = time.time()
+    if payload["iat"] > now_s + 5 or payload["timestamp"] > int(now_s * 1000) + 5000:
+        raise jwt.InvalidTokenError("QR token timestamp is in the future")
     return payload

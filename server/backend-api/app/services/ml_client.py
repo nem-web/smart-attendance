@@ -3,6 +3,7 @@ import httpx
 import structlog
 from typing import Optional, List, Dict, Any
 
+from app.services.qr_fallback import ML_ERROR, ML_TIMEOUT, ML_UNAVAILABLE
 from app.core.config import (
     ML_API_KEY,
     ML_SERVICE_MAX_RETRIES,
@@ -86,6 +87,17 @@ async def _emit_ml_security_event(
         )
 
 
+class MLServiceError(RuntimeError):
+    """The ML service gave no usable answer. Never raised for a face result."""
+
+    def __init__(self, message: str, reason: str = ML_ERROR):
+        super().__init__(message)
+        self.reason = reason
+
+
+READINESS_TIMEOUT_SECONDS = 5.0
+
+
 class MLClient:
     """HTTP client for communicating with ML Service"""
 
@@ -111,9 +123,10 @@ class MLClient:
     def _ensure_ml_api_key_configured(self) -> None:
         """Fail only when ML functionality is actually invoked."""
         if not self.api_key:
-            raise RuntimeError(
+            raise MLServiceError(
                 "ML_API_KEY is not configured. "
-                "Set ML_API_KEY to use ML-powered endpoints."
+                "Set ML_API_KEY to use ML-powered endpoints.",
+                ML_UNAVAILABLE,
             )
 
     async def close(self):
@@ -177,11 +190,14 @@ class MLClient:
                 endpoint=endpoint,
                 timeout_ms=bounded_timeout_ms,
             )
-            raise Exception(f"ML Service timeout after {self.max_retries} retries")
+            raise MLServiceError(
+                f"ML Service timeout after {self.max_retries} retries", ML_TIMEOUT
+            )
 
         except httpx.HTTPStatusError as e:
             status_code = e.response.status_code
-            if status_code in (502, 503, 504):
+            gateway_down = status_code in (502, 503, 504)
+            if gateway_down:
                 await _emit_ml_security_event(
                     event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
                     reason_code=SecurityReasonCode.ML_UNAVAILABLE,
@@ -195,8 +211,9 @@ class MLClient:
                     endpoint=endpoint,
                     http_status=status_code,
                 )
-            raise Exception(
-                f"ML Service error: {e.response.status_code} - {e.response.text}"
+            raise MLServiceError(
+                f"ML Service error: {e.response.status_code} - {e.response.text}",
+                ML_UNAVAILABLE if gateway_down else ML_ERROR,
             )
 
         except Exception as e:
@@ -209,7 +226,10 @@ class MLClient:
                 reason_code=SecurityReasonCode.ML_UNAVAILABLE,
                 endpoint=endpoint,
             )
-            raise Exception(f"ML Service communication error: {str(e)}")
+            raise MLServiceError(
+                f"ML Service communication error: {str(e)}",
+                ML_UNAVAILABLE if isinstance(e, httpx.TransportError) else ML_ERROR,
+            )
 
     async def encode_face(
         self,
@@ -351,6 +371,23 @@ class MLClient:
         }
 
         return await self._make_request("POST", "/api/ml/batch-match", request_data)
+
+    async def readiness_failure(self) -> Optional[str]:
+        """Return why faces cannot be processed now, or None if the service is ready.
+
+        Makes one short request, because a teacher is waiting for the answer.
+        """
+        if not self.api_key:
+            return ML_UNAVAILABLE
+        try:
+            response = await self.client.get(
+                "/health/ready", timeout=READINESS_TIMEOUT_SECONDS
+            )
+        except httpx.TimeoutException:
+            return ML_TIMEOUT
+        except httpx.HTTPError:
+            return ML_UNAVAILABLE
+        return None if response.status_code == 200 else ML_UNAVAILABLE
 
     async def health_check(self) -> Dict[str, Any]:
         """

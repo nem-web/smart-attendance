@@ -69,6 +69,15 @@ it("submits the unmodified scan with location and device proof, without identity
   });
 });
 
+it.each([["qr_fallback", true], ["qr", false]])("explains a %s check-in", async (method, explained) => {
+  api.post.mockResolvedValue({ data: { success: true, method } });
+  render(<MemoryRouter><MarkWithQR /></MemoryRouter>);
+  fireEvent.click(screen.getByText("Allow Location & Scan"));
+  fireEvent.click(await screen.findByText("Scan"));
+  expect(await screen.findByText(/marked successfully/)).toBeInTheDocument();
+  expect(screen.queryByText(/face recognition is unavailable/) !== null).toBe(explained);
+});
+
 it("reports a duplicate without showing a second success", async () => {
   api.post.mockRejectedValue({
     response: { status: 409, data: { detail: "Attendance already marked for today" } },

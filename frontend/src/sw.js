@@ -93,7 +93,8 @@ async function sendQueuedAttendance() {
           // Items saved by older versions have no date, so use the day they were saved
           date: item.date || toLocalDate(new Date(item.timestamp)),
           present_students: item.present_students,
-          absent_students: item.absent_students
+          absent_students: item.absent_students,
+          ...(item.preserve_existing_present && { preserve_existing_present: true })
         })
       });
 

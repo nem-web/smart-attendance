@@ -77,6 +77,32 @@ describe("LiveAttendanceModal", () => {
     });
   });
 
+  it("saves recognised faces as present when it runs as a QR fallback", async () => {
+    socket.connected = true;
+    socket.emit.mockImplementation((event, payload, cb) => {
+      if (event === "join_session") cb?.({ ok: true, sessionId: payload.sessionId, generation: 1 });
+      if (event === "end_session") cb?.({ ok: true, status: "closed" });
+    });
+    const onClose = vi.fn();
+    render(
+      <LiveAttendanceModal
+        sessionId="session-1" subjectId="subject-1" onClose={onClose}
+        mode="face" fallbackLabel="The camera is unavailable." facePresentIds={["student-1"]}
+      />
+    );
+    expect(screen.getByText(/The camera is unavailable/)).toHaveTextContent("(1) will be saved as present");
+    expect(socket.emit).toHaveBeenCalledWith(
+      "join_session", expect.objectContaining({ mode: "face" }), expect.any(Function)
+    );
+    fireEvent.click(screen.getByText("All students"));
+    await screen.findByText("Test Student");
+    fireEvent.click(screen.getByText(/Stop & save$/));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(api.post).toHaveBeenCalledWith("/attendance/confirm", expect.objectContaining({
+      present_students: ["student-1"], absent_students: [],
+    }));
+  });
+
   it("confirms attendance and closes on successful end_session ack", async () => {
     socket.connected = true;
     socket.emit.mockImplementation((event, payload, cb) => {
