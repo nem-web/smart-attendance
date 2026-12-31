@@ -24,7 +24,8 @@ const { socket, handlers, server, modal, camera } = vi.hoisted(() => {
             timeout: () => ({
                 emit: (event, data, callback) => {
                     emit(event, data);
-                    if (event in server) callback(null, server[event]);
+                    if (server[event] instanceof Promise) server[event].then((ack) => callback(null, ack));
+                    else if (event in server) callback(null, server[event]);
                     else callback(new Error('timeout'));
                 },
             }),
@@ -94,13 +95,14 @@ describe('QR fallback on the face attendance page', () => {
         await waitFor(() => expect(screen.getByRole('checkbox')).toBeChecked());
     };
 
-    it('is off by default and does not create a face session', async () => {
+    it('is off by default, but has the server watch the face session', async () => {
         await openClass();
         expect(screen.getByRole('checkbox')).not.toBeChecked();
         receive('ml_error', { message: 'down', reason: 'ml_unavailable' });
         expect(screen.getByRole('alert')).toHaveTextContent(reason('ml_unavailable'));
         expect(screen.queryByText(START)).not.toBeInTheDocument();
-        expect(emitted('join_session')).toHaveLength(0);
+        expect(emitted('join_session')).toHaveLength(1);
+        expect(emitted('set_qr_fallback')).toHaveLength(0);
     });
 
     it('opens the QR view for the same face session after a technical failure', async () => {
@@ -192,6 +194,37 @@ describe('QR fallback on the face attendance page', () => {
         fireEvent.click(screen.getByText('mark_attendance.confirm_button'));
         await waitFor(() => expect(api.post).toHaveBeenCalledWith(
             '/attendance/confirm', expect.objectContaining({ preserve_existing_present: true })));
+    });
+
+    it.each([
+        ['class', () => fireEvent.change(screen.getByRole('combobox'), { target: { value: 'physics' } })],
+        ['date', () => fireEvent.change(screen.getByDisplayValue(/^\d{4}-/), { target: { value: '2026-01-05' } })],
+    ])('ignores a late answer after the teacher changes the %s', async (_what, change) => {
+        await openClass();
+        await allowFallback();
+        receive('ml_error', { message: 'slow', reason: 'ml_timeout' });
+        let answer;
+        server.open_qr_fallback = new Promise((resolve) => { answer = resolve; });
+        fireEvent.click(screen.getByText(START));
+        await waitFor(() => expect(emitted('open_qr_fallback')).toHaveLength(1));
+        change();
+        await act(async () => answer({ ok: true, reason: 'ml_timeout' }));
+        expect(screen.queryByText('QR view')).not.toBeInTheDocument();
+        expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('closes a session that opened after the teacher left it', async () => {
+        await openClass();
+        const { sessionId } = emitted('join_session')[0][1];
+        let answer;
+        server.join_session = new Promise((resolve) => { answer = resolve; });
+        fireEvent.click(screen.getByRole('checkbox'));
+        fireEvent.change(screen.getByRole('combobox'), { target: { value: 'physics' } });
+        expect(screen.getByRole('checkbox')).toBeEnabled();
+        await act(async () => answer({ ok: true, generation: 'late' }));
+        expect(emitted('end_session')).toContainEqual(['end_session', { sessionId, generation: 'late' }]);
+        expect(emitted('set_qr_fallback')).toHaveLength(0);
+        expect(screen.getByRole('checkbox')).not.toBeChecked();
     });
 
     it('ends its server session when the teacher changes class', async () => {

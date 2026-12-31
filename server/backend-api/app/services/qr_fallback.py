@@ -47,6 +47,12 @@ def set_enabled(policy: dict[str, Any], enabled: bool) -> None:
         policy["reason"] = policy["source"] = None
 
 
+def is_unused(policy: dict[str, Any]) -> bool:
+    return not (
+        policy["enabled"] or policy["liveness_failures"] or policy["unmatched_faces"]
+    )
+
+
 def record_frame(policy: dict[str, Any], unmatched: list[dict[str, Any]]) -> None:
     """A processed frame proves that the camera, network and ML service work."""
     policy["failure"] = None

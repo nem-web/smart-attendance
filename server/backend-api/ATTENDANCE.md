@@ -85,6 +85,10 @@ Disabling the fallback closes it at once, including for a code on display.
 | `camera_unavailable` | The teacher's camera cannot be used | The teacher's page reports it |
 | `network_interruption` | The teacher's page lost its connection | The teacher's page reports it |
 
+The page joins the `face` room as soon as a class is chosen, so the review
+counts below cover the whole session, not only the time after the fallback was
+allowed. A room with no policy and no such results is dropped on disconnect.
+
 The server sees ML failures while it processes frames. If it has seen none, it
 checks the service's readiness when the teacher opens the fallback. It refuses
 a reason from the teacher's page within five seconds of a processed frame. An

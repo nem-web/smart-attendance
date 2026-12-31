@@ -207,6 +207,30 @@ async def test_identity_results_survive_a_later_outage(face_class, db):
     }
 
 
+async def test_results_from_before_the_policy_are_counted(face_class, db):
+    c = face_class
+    await c.frame(faces=[{**FACE, "is_live": False}, FACE])
+    await c.enable()
+    await c.frame(error=MLServiceError("down"))
+    await c.open()
+    await c.scan((await c.generate()).json()["qr_token"])
+    saved = (await db.qr_attendance.find_one({}))["fallback"]
+    assert saved["session_liveness_failures"] == saved["session_unmatched_faces"] == 1
+
+
+@pytest.mark.parametrize("used", [False, "policy", "results"])
+async def test_disconnect_drops_only_an_unused_face_room(face_class, used):
+    c = face_class
+    if used == "policy":
+        await c.enable()
+    elif used == "results":
+        await c.frame(faces=[FACE])
+    await sockets.disconnect("another-connection")
+    assert c.room["sessionId"] in sockets.session_locations
+    await sockets.disconnect("teacher")
+    assert (c.room["sessionId"] in sockets.session_locations) is bool(used)
+
+
 async def test_a_processed_frame_ends_the_failure(face_class):
     c = face_class
     await c.enable()

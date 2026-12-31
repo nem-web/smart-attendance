@@ -173,6 +173,15 @@ async def disconnect(sid):
     logger.info(f"Socket disconnected: {sid}")
     _frame_last_processed.pop(sid, None)
     _socket_users.pop(sid, None)
+    # Every face page opens a room. Drop it with the page unless it holds a
+    # policy or results that the teacher may come back to.
+    for session_id, room in list(session_locations.items()):
+        if (
+            room.get("teacher_sid") == sid
+            and room.get("mode") == qr_fallback.MODE_FACE
+            and qr_fallback.is_unused(room["fallback"])
+        ):
+            await stop_and_save_session(session_id)
 
 
 @sio.on("join_session")

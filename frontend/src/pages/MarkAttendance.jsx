@@ -67,8 +67,10 @@ export default function MarkAttendance() {
   const [connectionLost, setConnectionLost] = useState(false);
   // Outcome of the last frame: null before the first one, "ok", or a reason.
   const [frameOutcome, setFrameOutcome] = useState(null);
-  const qrFallback = useQrFallback(faceSessionId, selectedSubject);
   const fallbackOpen = showQRModal && fallbackReason !== null;
+  const qrFallback = useQrFallback(
+    faceSessionId, selectedSubject, !attendanceSubmitted && !fallbackOpen
+  );
   
   const videoConstraints = {
     width: 1280,
@@ -390,13 +392,15 @@ export default function MarkAttendance() {
 
   const handleToggleFallback = async (allow) => {
     const result = await qrFallback.setEnabled(allow);
-    if (!result.ok) {
+    if (!result.ok && !result.stale) {
       toast.error(result.message || t('mark_attendance.qr_fallback.no_answer'));
     }
   };
 
   const handleOpenFallback = async () => {
     const result = await qrFallback.open(faceFailure);
+    // The teacher chose another class or date while the server was answering.
+    if (result.stale) return;
     if (!result.ok) {
       toast.error(result.message || t('mark_attendance.qr_fallback.no_answer'));
       return;
@@ -564,7 +568,11 @@ export default function MarkAttendance() {
             <input 
               type="date" 
               value={selectedDate}
-              onChange={(e) => setSelectedDate(e.target.value || toLocalDate())}
+              onChange={(e) => {
+                setSelectedDate(e.target.value || toLocalDate());
+                // A face session belongs to one class on one date.
+                if (selectedSubject) setFaceSessionId(`mk-${Date.now()}`);
+              }}
               className="w-full p-2.5 bg-[var(--bg-card)] border border-[var(--border-color)] rounded-lg text-[var(--text-main)] outline-none focus:ring-2 focus:ring-[var(--primary)]" 
             />
           </div>
