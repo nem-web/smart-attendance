@@ -1,6 +1,7 @@
 """Unit tests for Stage 2.3.3 ML technical-failure audit producer (Issue #642)."""
 
-from unittest.mock import AsyncMock, patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import mongomock
@@ -195,6 +196,73 @@ async def test_audit_db_failure_does_not_mask_original_ml_exception(monkeypatch)
         with patch(
             "app.services.ml_client.append_security_event",
             new=AsyncMock(side_effect=SecurityAuditError("audit db down")),
+        ):
+            with pytest.raises(Exception, match="ML Service timeout after 0 retries"):
+                await client._make_request("POST", "/api/ml/detect-faces", {"a": 1})
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_http_200_processing_error_emits_inference_failed_and_input_error_does_not(
+    monkeypatch,
+):
+    client, db = _setup_ml_client(monkeypatch)
+    req = httpx.Request("POST", "http://ml/api/ml/encode-face")
+    try:
+        # Technical processing failure returned as HTTP 200 with success=False.
+        proc_err_resp = MagicMock()
+        proc_err_resp.status_code = 200
+        proc_err_resp.raise_for_status = MagicMock()
+        proc_err_resp.json.return_value = {
+            "success": False,
+            "error_code": "PROCESSING_ERROR",
+            "error": "Model failure",
+        }
+        client.client.request = AsyncMock(return_value=proc_err_resp)
+        res = await client._make_request("POST", "/api/ml/encode-face", {"a": 1})
+        assert res["success"] is False
+
+        # Ordinary user-input error (NO_FACE_FOUND) must NOT emit ML_INFERENCE_FAILED.
+        no_face_resp = MagicMock()
+        no_face_resp.status_code = 200
+        no_face_resp.raise_for_status = MagicMock()
+        no_face_resp.json.return_value = {
+            "success": False,
+            "error_code": "NO_FACE_FOUND",
+            "error": "No face detected",
+        }
+        client.client.request = AsyncMock(return_value=no_face_resp)
+        await client._make_request(
+            "POST", "/api/ml/detect-faces", {"req": req.url.path}
+        )
+    finally:
+        await client.close()
+
+    events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(events) == 1
+    assert events[0]["event_type"] == SecurityEventType.ML_INFERENCE_FAILED.value
+    assert events[0]["reason_code"] == SecurityReasonCode.ML_INFERENCE_ERROR.value
+    assert events[0]["metadata"]["http_status"] == 200
+
+
+@pytest.mark.asyncio
+async def test_hung_audit_write_times_out_promptly_without_delaying_ml_error(
+    monkeypatch,
+):
+    client, _ = _setup_ml_client(monkeypatch)
+    client.client.request = AsyncMock(side_effect=httpx.ReadTimeout("timed out"))
+
+    async def _stalled_append(*_args, **_kwargs):
+        await asyncio.sleep(5)
+
+    try:
+        with (
+            patch.object(ml_client_module, "ML_AUDIT_WRITE_TIMEOUT_SECONDS", 0.05),
+            patch(
+                "app.services.ml_client.append_security_event",
+                new=_stalled_append,
+            ),
         ):
             with pytest.raises(Exception, match="ML Service timeout after 0 retries"):
                 await client._make_request("POST", "/api/ml/detect-faces", {"a": 1})

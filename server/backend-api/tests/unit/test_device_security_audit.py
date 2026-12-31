@@ -1,6 +1,7 @@
 """Unit tests for Stage 2.3.1 WebAuthn & attendance-device security-event bridge."""
 
 import asyncio
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
@@ -8,6 +9,7 @@ from bson import ObjectId
 import mongomock
 import pytest
 from pymongo.errors import DuplicateKeyError, PyMongoError
+import structlog
 from structlog.testing import capture_logs
 
 from app.db.indexes import reset_security_event_indexes_ready
@@ -54,7 +56,14 @@ class _Cursor:
         docs = list(self._docs)
         keys = [(key, direction)] if isinstance(key, str) else key
         for field, order in reversed(keys):
-            docs.sort(key=lambda d: d.get(field), reverse=order < 0)
+            docs.sort(
+                key=lambda d: (
+                    (d.get(field) is None, d.get(field) or 0)
+                    if isinstance(d.get(field), (int, float)) or d.get(field) is None
+                    else (False, d.get(field))
+                ),
+                reverse=order < 0,
+            )
         self._docs = iter(docs)
         return self
 
@@ -429,3 +438,94 @@ async def test_replacement_event_reconciliation_recovers_both_revoked_and_replac
     rec_2 = await reconcile_pending_device_security_events(db, limit=10)
     assert rec_2 == {"processed": 1, "synced": 1, "failed": 0}
     assert db._db[SECURITY_EVENTS_COLLECTION].count_documents({}) == 3
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_preserves_correlation_id_and_survives_hmac_key_rotation(
+    monkeypatch,
+):
+    db = _Db()
+    user = _user(db)
+
+    orig_getitem = _Db.__getitem__
+
+    class _FailingAuditUpdateCol(_Collection):
+        async def update_one(self, filter, update):
+            raise PyMongoError("sync marker failed")
+
+    def _patched_getitem(self, name):
+        col = orig_getitem(self, name)
+        if name == AUDIT:
+            return _FailingAuditUpdateCol(col._collection)
+        return col
+
+    structlog.contextvars.clear_contextvars()
+    structlog.contextvars.bind_contextvars(security_correlation_id="req-corr-642")
+    try:
+        with patch.object(_Db, "__getitem__", new=_patched_getitem):
+            await enroll_or_replace(db, user, _verification(b"rot-cred"))
+    finally:
+        structlog.contextvars.clear_contextvars()
+
+    # Rotate pseudonymization key BEFORE reconciliation runs.
+    monkeypatch.setenv(
+        "SECURITY_AUDIT_HMAC_KEY", "rotated-device-hmac-key-32bytes-new!!"
+    )
+    monkeypatch.setenv("SECURITY_AUDIT_HMAC_KEY_VERSION", "v2")
+
+    rec = await reconcile_pending_device_security_events(db)
+    assert rec == {"processed": 1, "synced": 1, "failed": 0}
+    events = list(db._db[SECURITY_EVENTS_COLLECTION].find())
+    assert len(events) == 1
+    assert events[0]["correlation_id"] == "req-corr-642"
+
+
+@pytest.mark.asyncio
+async def test_failed_reconcile_row_backs_off_without_blocking_newer_rows():
+    db = _Db()
+    now = datetime.now(timezone.utc)
+    bad_id = ObjectId()
+    good_id = ObjectId()
+    user_id = ObjectId()
+    cred_hash = credential_id_hash(b"good-cred")
+
+    db._db[AUDIT].insert_one(
+        {
+            "_id": bad_id,
+            "event": "enrolled",
+            "user_id": user_id,
+            "credential_id_hash": "not-a-valid-hash",
+            "created_at": now,
+            "security_event_retry_count": 0,
+        }
+    )
+    db._db[AUDIT].insert_one(
+        {
+            "_id": good_id,
+            "event": "revoked",
+            "user_id": user_id,
+            "credential_id_hash": cred_hash,
+            "created_at": now,
+            "security_event_retry_count": 0,
+        }
+    )
+
+    with patch(
+        "app.services.attendance_device_service.append_security_event",
+        side_effect=[PyMongoError("bad row")],
+    ):
+        r1 = await reconcile_pending_device_security_events(db, limit=1)
+        assert r1 == {"processed": 1, "synced": 0, "failed": 1}
+
+    bad_doc = db._db[AUDIT].find_one({"_id": bad_id})
+    assert bad_doc["security_event_retry_count"] == 1
+    next_retry = bad_doc["security_event_next_retry_at"]
+    if next_retry.tzinfo is None:
+        next_retry = next_retry.replace(tzinfo=timezone.utc)
+    assert next_retry > now
+
+    # Next run with limit=1 skips the backed-off bad row and syncs the good row!
+    r2 = await reconcile_pending_device_security_events(db, limit=1)
+    assert r2 == {"processed": 1, "synced": 1, "failed": 0}
+    good_doc = db._db[AUDIT].find_one({"_id": good_id})
+    assert good_doc["security_event_synced"] is True

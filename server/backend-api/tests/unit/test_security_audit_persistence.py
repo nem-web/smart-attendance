@@ -297,6 +297,91 @@ async def test_append_fallback_occurred_at_when_omitted(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_omitted_timestamp_replay_succeeds_across_advancing_server_clock(
+    monkeypatch,
+):
+    monkeypatch.setenv("SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY", _TEST_IDEMPOTENCY_KEY)
+    db, col = _fake_db()
+    t1 = datetime(2026, 12, 31, 10, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 31, 10, 5, 0, tzinfo=timezone.utc)
+
+    with patch("app.services.security_audit._utc_now", side_effect=[t1, t2]):
+        first = await append_security_event(db, _sample_event(occurred_at=None))
+        replay = await append_security_event(db, _sample_event(occurred_at=None))
+
+    assert first.replayed is False
+    assert first.occurred_at == t1
+    assert first.recorded_at == t1
+    assert replay.replayed is True
+    assert replay.event_id == first.event_id
+    assert replay.occurred_at == t1
+    assert replay.recorded_at == t1
+    assert len(col.docs) == 1
+
+
+@pytest.mark.asyncio
+async def test_omitted_timestamp_changed_semantic_payload_still_conflicts(
+    monkeypatch,
+):
+    monkeypatch.setenv("SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY", _TEST_IDEMPOTENCY_KEY)
+    db, col = _fake_db()
+    t1 = datetime(2026, 12, 31, 10, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 31, 10, 5, 0, tzinfo=timezone.utc)
+
+    with patch("app.services.security_audit._utc_now", side_effect=[t1, t2]):
+        await append_security_event(
+            db, _sample_event(occurred_at=None, attendance_session_id="sess-1")
+        )
+        with pytest.raises(SecurityAuditConflictError):
+            await append_security_event(
+                db, _sample_event(occurred_at=None, attendance_session_id="sess-2")
+            )
+
+    assert len(col.docs) == 1
+
+
+@pytest.mark.asyncio
+async def test_concurrent_duplicate_insert_with_omitted_timestamp_replays_winner(
+    monkeypatch,
+):
+    monkeypatch.setenv("SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY", _TEST_IDEMPOTENCY_KEY)
+    col = _InMemorySecurityCollection()
+    db, _ = _fake_db(col)
+    t_winner = datetime(2026, 12, 31, 10, 0, 0, tzinfo=timezone.utc)
+    t_loser = datetime(2026, 12, 31, 10, 0, 2, tzinfo=timezone.utc)
+
+    # Winner inserts first; simulate BSON naive datetime round-trip on stored doc.
+    with patch("app.services.security_audit._utc_now", return_value=t_winner):
+        winner = await append_security_event(db, _sample_event(occurred_at=None))
+
+    col.docs[0]["occurred_at"] = t_winner.replace(tzinfo=None)
+    col.docs[0]["recorded_at"] = t_winner.replace(tzinfo=None)
+
+    with patch("app.services.security_audit._utc_now", return_value=t_loser):
+        loser = await append_security_event(db, _sample_event(occurred_at=None))
+
+    assert loser.replayed is True
+    assert loser.event_id == winner.event_id
+    assert loser.occurred_at == t_winner
+    assert loser.recorded_at == t_winner
+    assert len(col.docs) == 1
+
+
+@pytest.mark.asyncio
+async def test_explicit_timestamp_change_raises_conflict(monkeypatch):
+    monkeypatch.setenv("SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY", _TEST_IDEMPOTENCY_KEY)
+    db, col = _fake_db()
+    t1 = datetime(2026, 12, 31, 9, 0, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 12, 31, 9, 1, 0, tzinfo=timezone.utc)
+
+    await append_security_event(db, _sample_event(occurred_at=t1))
+    with pytest.raises(SecurityAuditConflictError):
+        await append_security_event(db, _sample_event(occurred_at=t2))
+
+    assert len(col.docs) == 1
+
+
+@pytest.mark.asyncio
 async def test_idempotency_replay_and_conflicts_including_event_type_change(
     monkeypatch,
 ):

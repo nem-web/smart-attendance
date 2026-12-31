@@ -2,6 +2,7 @@ from fastapi import APIRouter
 from datetime import datetime, timezone
 import psutil
 import shutil
+from app.core.config import get_security_audit_config_status
 from app.db.mongo import client
 import httpx
 import os
@@ -65,6 +66,22 @@ def get_cpu_usage():
     return psutil.cpu_percent(interval=None)
 
 
+def check_security_audit_config():
+    status = get_security_audit_config_status()
+    if status["configured"]:
+        return {
+            "status": "healthy",
+            "healthy": True,
+            "key_version": status["key_version"],
+        }
+    return {
+        "status": "unhealthy",
+        "healthy": False,
+        "missing": status["missing"],
+        "invalid": status["invalid"],
+    }
+
+
 @router.get("/health")
 async def health_check():
     return {"status": "healthy", "timestamp": datetime.now(timezone.utc).isoformat()}
@@ -76,11 +93,21 @@ async def detailed_health():
     ml_status = await check_ml_service()
     ml_status["scope"] = "reachability"
     storage_status = await check_storage()
+    audit_status = check_security_audit_config()
 
-    checks = {"database": db_status, "ml_service": ml_status, "storage": storage_status}
+    checks = {
+        "database": db_status,
+        "ml_service": ml_status,
+        "storage": storage_status,
+        "security_audit": audit_status,
+    }
 
-    # Determine overall status
-    is_healthy = all(c.get("healthy", False) for c in checks.values())
+    # In non-production dev/CI environments, report security_audit status without
+    # failing overall reachability health unless ENVIRONMENT=production.
+    required_checks = [db_status, ml_status, storage_status]
+    if os.getenv("ENVIRONMENT", "").lower() == "production":
+        required_checks.append(audit_status)
+    is_healthy = all(c.get("healthy", False) for c in required_checks)
 
     return {
         "status": "healthy" if is_healthy else "unhealthy",

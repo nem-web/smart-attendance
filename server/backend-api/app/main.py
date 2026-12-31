@@ -31,7 +31,12 @@ from app.api.routes.teacher_settings import router as teacher_settings_router
 from app.api.routes.parent_relationships import router as parent_relationships_router
 
 # Config
-from .core.config import APP_NAME, ORIGINS
+from .core.config import (
+    APP_NAME,
+    ORIGINS,
+    ensure_security_audit_config_ready,
+    get_security_audit_config_status,
+)
 
 # Services
 from app.services.attendance_daily import (
@@ -95,6 +100,16 @@ if SENTRY_DSN := os.getenv("SENTRY_DSN"):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    if os.getenv("ENVIRONMENT", "").lower() == "production":
+        ensure_security_audit_config_ready()
+    else:
+        audit_cfg = get_security_audit_config_status()
+        if not audit_cfg["configured"]:
+            logger.warning(
+                "security_audit_config_incomplete",
+                missing=audit_cfg["missing"],
+                invalid=audit_cfg["invalid"],
+            )
 
     try:
         await verify_db_connection()

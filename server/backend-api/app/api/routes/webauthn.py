@@ -308,7 +308,6 @@ async def authenticate_verify(
         credential_id = body.get("id") if isinstance(body, dict) else None
         if not await is_registry_active(db, user_doc["_id"], credential_id):
             await emit_device_auth_rejection_event(db, user_doc["_id"], credential_id)
-            await emit_device_auth_rejection_event(db, user_doc["_id"], credential_id)
             raise HTTPException(
                 status_code=403,
                 detail="This attendance device is not the active device",

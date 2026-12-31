@@ -29,6 +29,7 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 import structlog
 
+from app.middleware.correlation import get_security_correlation_id
 from app.schemas.attendance_security_event import (
     SecurityActorRole,
     SecurityActorType,
@@ -87,16 +88,30 @@ def credential_id_hash(credential_id):
 
 async def _audit(db, event, user_id, cred_hash, previous_hash=None, reason=None):
     created_at = _now()
-    res = await db[AUDIT].insert_one(
-        {
-            "event": event,
-            "user_id": user_id,
-            "credential_id_hash": cred_hash,
-            "previous_credential_id_hash": previous_hash,
-            "reason": reason,
-            "created_at": created_at,
-        }
-    )
+    doc = {
+        "event": event,
+        "user_id": user_id,
+        "credential_id_hash": cred_hash,
+        "previous_credential_id_hash": previous_hash,
+        "reason": reason,
+        "created_at": created_at,
+    }
+    if event in ("enrolled", "replaced", "revoked"):
+        doc["security_event_retry_count"] = 0
+        corr_id = get_security_correlation_id()
+        if corr_id:
+            doc["security_correlation_id"] = corr_id
+        try:
+            doc["security_event_credential_hmac"] = hmac_digest(
+                cred_hash, purpose="device_credential"
+            )
+            if previous_hash:
+                doc["security_event_prev_credential_hmac"] = hmac_digest(
+                    previous_hash, purpose="device_credential"
+                )
+        except SecurityAuditError:
+            pass
+    res = await db[AUDIT].insert_one(doc)
     return str(res.inserted_id), created_at
 
 
@@ -109,6 +124,8 @@ def _build_device_lifecycle_event(
     cred_hash: str,
     previous_hash: str | None = None,
     actor_role: SecurityActorRole = SecurityActorRole.STUDENT,
+    cred_hmac_override: str | None = None,
+    prev_hmac_override: str | None = None,
 ) -> SecurityEventCreate | None:
     if audit_event == "enrolled":
         event_type = SecurityEventType.DEVICE_REGISTERED
@@ -122,8 +139,10 @@ def _build_device_lifecycle_event(
     else:
         return None
 
-    cred_hmac = hmac_digest(cred_hash, purpose="device_credential")
-    prev_hmac = (
+    cred_hmac = cred_hmac_override or hmac_digest(
+        cred_hash, purpose="device_credential"
+    )
+    prev_hmac = prev_hmac_override or (
         hmac_digest(previous_hash, purpose="device_credential")
         if previous_hash
         else None
@@ -235,15 +254,28 @@ async def _emit_device_lifecycle_security_event(
             )
 
 
+MAX_SECURITY_EVENT_RECONCILE_RETRIES = 10
+
+
 async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict:
     """Reconcile legacy `attendance_device_audit` records missing security events."""
     synced = 0
     failed = 0
-    cursor = db[AUDIT].find(
-        {
-            "event": {"$in": ["enrolled", "replaced", "revoked"]},
-            "security_event_synced": {"$ne": True},
-        }
+    now = _now()
+    cursor = (
+        db[AUDIT]
+        .find(
+            {
+                "event": {"$in": ["enrolled", "replaced", "revoked"]},
+                "security_event_synced": {"$ne": True},
+                "security_event_permanently_failed": {"$ne": True},
+                "$or": [
+                    {"security_event_next_retry_at": {"$exists": False}},
+                    {"security_event_next_retry_at": {"$lte": now}},
+                ],
+            }
+        )
+        .sort([("security_event_retry_count", 1), ("created_at", 1)])
     )
     processed = 0
     async for doc in cursor:
@@ -262,10 +294,16 @@ async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict
                 user_id=doc["user_id"],
                 cred_hash=doc["credential_id_hash"],
                 previous_hash=doc.get("previous_credential_id_hash"),
+                cred_hmac_override=doc.get("security_event_credential_hmac"),
+                prev_hmac_override=doc.get("security_event_prev_credential_hmac"),
             )
             if payload is None:
                 continue
-            result = await append_security_event(db, payload)
+            result = await append_security_event(
+                db,
+                payload,
+                server_correlation_id=doc.get("security_correlation_id"),
+            )
             await db[AUDIT].update_one(
                 {"_id": doc["_id"]},
                 {
@@ -277,16 +315,32 @@ async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict
                     "$unset": {
                         "security_event_sync_failed": "",
                         "security_event_sync_error": "",
+                        "security_event_next_retry_at": "",
+                        "security_event_retry_count": "",
                     },
                 },
             )
             synced += 1
         except (SecurityAuditError, Exception) as exc:
             failed += 1
+            next_retries = int(doc.get("security_event_retry_count") or 0) + 1
+            backoff_minutes = min(60, 5 * (2 ** min(next_retries - 1, 4)))
+            fail_update = {
+                "security_event_synced": False,
+                "security_event_sync_failed": True,
+                "security_event_sync_error": type(exc).__name__,
+                "security_event_retry_count": next_retries,
+                "security_event_next_retry_at": _now()
+                + timedelta(minutes=backoff_minutes),
+            }
+            if next_retries >= MAX_SECURITY_EVENT_RECONCILE_RETRIES:
+                fail_update["security_event_permanently_failed"] = True
+            await db[AUDIT].update_one({"_id": doc["_id"]}, {"$set": fail_update})
             audit_logger.error(
                 "device_security_audit_reconcile_failed",
                 audit_id=audit_id,
                 error_type=type(exc).__name__,
+                retry_count=next_retries,
             )
     return {"processed": processed, "synced": synced, "failed": failed}
 

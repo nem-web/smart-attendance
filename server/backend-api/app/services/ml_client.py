@@ -1,3 +1,4 @@
+import asyncio
 import httpx
 import structlog
 from typing import Optional, List, Dict, Any
@@ -23,6 +24,20 @@ from app.schemas.attendance_security_event import (
 from app.services.security_audit import SecurityAuditError, append_security_event
 
 logger = structlog.get_logger(__name__)
+
+ML_AUDIT_WRITE_TIMEOUT_SECONDS = 1.0
+
+_USER_INPUT_ML_ERROR_CODES = frozenset(
+    {
+        "NO_FACE_FOUND",
+        "MULTIPLE_FACES_FOUND",
+        "FACE_TOO_SMALL",
+        "INVALID_IMAGE",
+        "IMAGE_TOO_LARGE",
+        "INVALID_FORMAT",
+        "INVALID_DIMENSIONS",
+    }
+)
 
 _ENDPOINT_MAP = {
     "/api/ml/encode-face": MLEndpointId.ENCODE_FACE,
@@ -58,8 +73,11 @@ async def _emit_ml_security_event(
                 timeout_ms=timeout_ms,
             ),
         )
-        await append_security_event(db, payload)
-    except (SecurityAuditError, Exception) as exc:
+        await asyncio.wait_for(
+            append_security_event(db, payload),
+            timeout=ML_AUDIT_WRITE_TIMEOUT_SECONDS,
+        )
+    except (asyncio.TimeoutError, SecurityAuditError, Exception) as exc:
         logger.warning(
             "ml_security_audit_failed",
             event_type=event_type.value,
@@ -135,7 +153,17 @@ class MLClient:
                 headers=headers or None,
             )
             response.raise_for_status()
-            return response.json()
+            data = response.json()
+            if isinstance(data, dict) and data.get("success") is False:
+                err_code = data.get("error_code")
+                if err_code not in _USER_INPUT_ML_ERROR_CODES:
+                    await _emit_ml_security_event(
+                        event_type=SecurityEventType.ML_INFERENCE_FAILED,
+                        reason_code=SecurityReasonCode.ML_INFERENCE_ERROR,
+                        endpoint=endpoint,
+                        http_status=response.status_code,
+                    )
+            return data
 
         except httpx.TimeoutException:
             if retries < self.max_retries:

@@ -351,29 +351,60 @@ async def _ensure_security_indexes_ready(db) -> None:
         ) from exc
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _normalize_mongo_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def _replay_or_conflict(
     existing: dict,
     *,
+    record: SecurityEventRecord,
     semantic_fingerprint: str,
-    source: str,
-    event_type: str,
+    occurred_at_omitted: bool,
 ) -> SecurityEventAppendResult:
-    if existing.get("semantic_fingerprint") != semantic_fingerprint:
+    existing_occurred = existing.get("occurred_at")
+    if occurred_at_omitted and isinstance(existing_occurred, datetime):
+        norm_occurred = _normalize_mongo_utc(existing_occurred)
+        comparison_fingerprint = compute_semantic_fingerprint(
+            record.model_copy(update={"occurred_at": norm_occurred})
+        )
+    else:
+        comparison_fingerprint = semantic_fingerprint
+
+    if existing.get("semantic_fingerprint") != comparison_fingerprint:
         logger.warning(
             "security_audit_idempotency_conflict",
-            source=source,
-            event_type=event_type,
+            source=record.source,
+            event_type=record.event_type.value,
             existing_event_id=existing.get("event_id"),
         )
         raise SecurityAuditConflictError(
             "Idempotency key reused for a semantically different security event"
         )
 
+    out_occurred = (
+        _normalize_mongo_utc(existing_occurred)
+        if isinstance(existing_occurred, datetime)
+        else existing["occurred_at"]
+    )
+    raw_recorded = existing.get("recorded_at") or out_occurred
+    out_recorded = (
+        _normalize_mongo_utc(raw_recorded)
+        if isinstance(raw_recorded, datetime)
+        else raw_recorded
+    )
+
     return SecurityEventAppendResult(
         event_id=existing["event_id"],
         replayed=True,
-        occurred_at=existing["occurred_at"],
-        recorded_at=existing.get("recorded_at") or existing["occurred_at"],
+        occurred_at=out_occurred,
+        recorded_at=out_recorded,
         correlation_id=existing.get("correlation_id"),
         idempotency_fingerprint=existing.get("idempotency_fingerprint"),
         idempotency_key_version=existing.get("idempotency_key_version"),
@@ -406,7 +437,7 @@ async def append_security_event(
     if not isinstance(payload, SecurityEventCreate):
         payload = SecurityEventCreate.model_validate(payload)
 
-    server_recorded_at = datetime.now(timezone.utc)
+    server_recorded_at = _utc_now()
     resolved_correlation_id = (
         server_correlation_id or get_security_correlation_id() or str(uuid.uuid4())
     )
@@ -449,9 +480,9 @@ async def append_security_event(
         if existing_legacy is not None:
             return _replay_or_conflict(
                 existing_legacy,
+                record=record,
                 semantic_fingerprint=semantic_fingerprint,
-                source=record.source,
-                event_type=record.event_type.value,
+                occurred_at_omitted=(payload.occurred_at is None),
             )
 
     try:
@@ -488,9 +519,9 @@ async def append_security_event(
 
         return _replay_or_conflict(
             existing,
+            record=record,
             semantic_fingerprint=semantic_fingerprint,
-            source=record.source,
-            event_type=record.event_type.value,
+            occurred_at_omitted=(payload.occurred_at is None),
         )
     except PyMongoError as exc:
         logger.error(

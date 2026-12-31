@@ -89,12 +89,69 @@ ML_CONFIDENT_THRESHOLD = float(os.getenv("ML_CONFIDENT_THRESHOLD", "0.50"))
 ML_UNCERTAIN_THRESHOLD = float(os.getenv("ML_UNCERTAIN_THRESHOLD", "0.60"))
 
 # Security Audit HMAC Configuration
+MIN_SECURITY_AUDIT_HMAC_KEY_LENGTH = 32
 SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY = os.getenv(
     "SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY", ""
 )
 SECURITY_AUDIT_HMAC_KEY = os.getenv("SECURITY_AUDIT_HMAC_KEY", "")
 SECURITY_AUDIT_HMAC_KEY_VERSION = os.getenv("SECURITY_AUDIT_HMAC_KEY_VERSION", "v1")
 SECURITY_AUDIT_HMAC_PREVIOUS_KEYS = os.getenv("SECURITY_AUDIT_HMAC_PREVIOUS_KEYS", "")
+
+
+def get_security_audit_config_status() -> dict:
+    """Inspect required security-audit HMAC settings without exposing secrets."""
+    missing: list[str] = []
+    invalid: list[str] = []
+
+    idem_key = (
+        os.getenv("SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY")
+        or SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY
+    )
+    if not isinstance(idem_key, str) or not idem_key.strip():
+        missing.append("SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY")
+    elif len(idem_key.strip()) < MIN_SECURITY_AUDIT_HMAC_KEY_LENGTH:
+        invalid.append(
+            "SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY (min 32 characters required)"
+        )
+
+    hmac_key = os.getenv("SECURITY_AUDIT_HMAC_KEY") or SECURITY_AUDIT_HMAC_KEY
+    if not isinstance(hmac_key, str) or not hmac_key.strip():
+        missing.append("SECURITY_AUDIT_HMAC_KEY")
+    elif len(hmac_key.strip()) < MIN_SECURITY_AUDIT_HMAC_KEY_LENGTH:
+        invalid.append("SECURITY_AUDIT_HMAC_KEY (min 32 characters required)")
+
+    key_version = (
+        os.getenv("SECURITY_AUDIT_HMAC_KEY_VERSION")
+        or SECURITY_AUDIT_HMAC_KEY_VERSION
+        or ""
+    )
+    if not isinstance(key_version, str) or not key_version.strip():
+        invalid.append("SECURITY_AUDIT_HMAC_KEY_VERSION (non-empty string required)")
+
+    return {
+        "configured": not missing and not invalid,
+        "missing": missing,
+        "invalid": invalid,
+        "key_version": key_version.strip() if isinstance(key_version, str) else "",
+    }
+
+
+def ensure_security_audit_config_ready() -> dict:
+    """Validate required security-audit configuration and raise if incomplete."""
+    status = get_security_audit_config_status()
+    if not status["configured"]:
+        parts: list[str] = []
+        if status["missing"]:
+            parts.append(f"missing={', '.join(status['missing'])}")
+        if status["invalid"]:
+            parts.append(f"invalid={', '.join(status['invalid'])}")
+        raise RuntimeError(
+            "Security audit HMAC configuration is incomplete "
+            f"({'; '.join(parts)}). Generate 32+ character keys "
+            "(e.g. `openssl rand -hex 32`) before starting in production."
+        )
+    return status
+
 
 CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME")
 CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY")
