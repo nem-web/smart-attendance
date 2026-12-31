@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const SMOKE_PORT = 5174;
+const DEFAULT_BASE_URL = `http://127.0.0.1:${SMOKE_PORT}`;
+
 export default defineConfig({
   testDir: './e2e',
   timeout: 30 * 1000,
@@ -15,7 +18,7 @@ export default defineConfig({
   use: {
     actionTimeout: 10 * 1000,
     navigationTimeout: 15 * 1000,
-    baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL || 'http://127.0.0.1:5173',
+    baseURL: process.env.PLAYWRIGHT_TEST_BASE_URL || DEFAULT_BASE_URL,
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'off',
@@ -23,15 +26,18 @@ export default defineConfig({
   webServer: process.env.PLAYWRIGHT_SKIP_WEBSERVER === 'true'
     ? undefined
     : {
-        command: 'npm run dev -- --host 127.0.0.1 --port 5173 --strictPort',
-        url: 'http://127.0.0.1:5173/login',
-        reuseExistingServer: !process.env.CI,
+        command: `npm run dev -- --host 127.0.0.1 --port ${SMOKE_PORT} --strictPort`,
+        url: `${DEFAULT_BASE_URL}/login`,
+        // Dedicated port avoids silently reusing an ordinary dev server on 5173
+        // that lacks the pinned smoke telemetry configuration.
+        reuseExistingServer: false,
         timeout: 60 * 1000,
         env: {
           VITE_API_URL: 'http://127.0.0.1:8000',
           VITE_ML_SERVICE_URL: 'http://127.0.0.1:8001',
           VITE_TELEMETRY_ENABLED: 'true',
-          VITE_TELEMETRY_ENDPOINT: 'http://127.0.0.1:5173/__telemetry',
+          VITE_TELEMETRY_ENDPOINT: `${DEFAULT_BASE_URL}/__telemetry`,
+          VITE_TELEMETRY_SAMPLE_RATE: '1',
         },
       },
   projects: [

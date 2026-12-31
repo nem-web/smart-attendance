@@ -31,6 +31,7 @@ type TelemetryEvent = Record<string, unknown>;
 
 async function installDeterministicMocks(page: Page) {
   const telemetryEvents: TelemetryEvent[] = [];
+  const unexpectedApiRequests: string[] = [];
 
   await page.route(`**${TELEMETRY_PATH}`, async (route) => {
     const request: Request = route.request();
@@ -48,8 +49,9 @@ async function installDeterministicMocks(page: Page) {
   await page.route(`${API_ORIGIN}/**`, async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname;
+    const method = route.request().method();
 
-    if (pathname.endsWith('/health')) {
+    if (method === 'GET' && pathname === '/api/health') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -57,7 +59,7 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
-    if (pathname.endsWith('/auth/register')) {
+    if (method === 'POST' && pathname === '/api/auth/register') {
       return route.fulfill({
         status: 201,
         contentType: 'application/json',
@@ -65,7 +67,7 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
-    if (pathname.endsWith('/auth/login')) {
+    if (method === 'POST' && pathname === '/api/auth/login') {
       return route.fulfill({
         status: 403,
         contentType: 'application/json',
@@ -73,7 +75,7 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
-    if (pathname.includes('/analytics/dashboard-stats')) {
+    if (method === 'GET' && pathname === '/api/analytics/dashboard-stats') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -87,7 +89,7 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
-    if (pathname.includes('/analytics/attendance-trend')) {
+    if (method === 'GET' && pathname === '/api/analytics/attendance-trend') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -95,7 +97,7 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
-    if (pathname.includes('/schedule/today')) {
+    if (method === 'GET' && pathname === '/api/schedule/today') {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -103,7 +105,7 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
-    if (pathname.includes('/notifications')) {
+    if (method === 'GET' && pathname.startsWith('/api/notifications')) {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -111,7 +113,7 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
-    if (pathname.includes('/subjects')) {
+    if (method === 'GET' && pathname.includes('/subjects')) {
       return route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -119,15 +121,40 @@ async function installDeterministicMocks(page: Page) {
       });
     }
 
+    if (method === 'GET' && pathname.startsWith('/api/teacher/')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([]),
+      });
+    }
+
+    if (method === 'GET' && pathname.startsWith('/api/reports')) {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify([]),
+      });
+    }
+
+    unexpectedApiRequests.push(`${method} ${pathname}`);
     return route.fulfill({
-      status: 200,
+      status: 500,
       contentType: 'application/json',
-      body: JSON.stringify({}),
+      body: JSON.stringify({ detail: `Unmocked API request: ${method} ${pathname}` }),
     });
   });
 
   await page.route(`${ML_ORIGIN}/**`, async (route) => {
-    await route.fulfill({
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === '/health/ready') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ status: 'ready', ready: true, phase: 'ready' }),
+      });
+    }
+    return route.fulfill({
       status: 200,
       contentType: 'application/json',
       body: JSON.stringify({ status: 'ok' }),
@@ -139,10 +166,17 @@ async function installDeterministicMocks(page: Page) {
     await route.fulfill({ status: 204, body: '' });
   });
 
-  return telemetryEvents;
+  return { telemetryEvents, unexpectedApiRequests };
 }
 
-function assertNoSensitiveTelemetry(events: TelemetryEvent[]) {
+async function assertCapturedTelemetryIsSafe(events: TelemetryEvent[]) {
+  await expect
+    .poll(() => events.some((e) => e.type === 'web_vital'), {
+      timeout: 5000,
+      message: 'Expected at least one web_vital telemetry event to be captured',
+    })
+    .toBe(true);
+
   for (const event of events) {
     const serialized = JSON.stringify(event);
     for (const pattern of SENSITIVE_PATTERNS) {
@@ -173,7 +207,7 @@ test.describe('Frontend Smoke & Privacy-Safe Telemetry', () => {
   test('redirects unauthenticated root and protected routes to login', async ({ page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
-    const telemetryEvents = await installDeterministicMocks(page);
+    const { telemetryEvents, unexpectedApiRequests } = await installDeterministicMocks(page);
 
     await page.goto('/');
     await expect(page).toHaveURL(/\/login$/);
@@ -187,13 +221,14 @@ test.describe('Frontend Smoke & Privacy-Safe Telemetry', () => {
     await expect(page).toHaveURL(/\/login$/);
 
     expect(pageErrors).toEqual([]);
-    assertNoSensitiveTelemetry(telemetryEvents);
+    expect(unexpectedApiRequests).toEqual([]);
+    await assertCapturedTelemetryIsSafe(telemetryEvents);
   });
 
   test('completes teacher registration and unverified login flow with mocked API', async ({ page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
-    const telemetryEvents = await installDeterministicMocks(page);
+    const { telemetryEvents, unexpectedApiRequests } = await installDeterministicMocks(page);
 
     await page.goto('/register');
     await page.getByRole('button', { name: /i am a teacher/i }).click();
@@ -218,13 +253,14 @@ test.describe('Frontend Smoke & Privacy-Safe Telemetry', () => {
 
     await expect(page.getByText(/verify your email/i)).toBeVisible();
     expect(pageErrors).toEqual([]);
-    assertNoSensitiveTelemetry(telemetryEvents);
+    expect(unexpectedApiRequests).toEqual([]);
+    await assertCapturedTelemetryIsSafe(telemetryEvents);
   });
 
   test('navigates teacher dashboard and strips OAuth hash tokens without telemetry leakage', async ({ page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
-    const telemetryEvents = await installDeterministicMocks(page);
+    const { telemetryEvents, unexpectedApiRequests } = await installDeterministicMocks(page);
 
     await page.goto(
       `/oauth-callback#token=${SYNTHETIC_TOKEN}&role=teacher&email=${encodeURIComponent(SYNTHETIC_EMAIL)}&name=${encodeURIComponent(SYNTHETIC_NAME)}`,
@@ -237,17 +273,15 @@ test.describe('Frontend Smoke & Privacy-Safe Telemetry', () => {
     await page.getByRole('link', { name: /^reports$/i }).click();
     await expect(page).toHaveURL(/\/reports$/);
 
-    // Wait briefly so telemetry beacons/fetches settle.
-    await page.waitForTimeout(300);
-
     expect(pageErrors).toEqual([]);
-    assertNoSensitiveTelemetry(telemetryEvents);
+    expect(unexpectedApiRequests).toEqual([]);
+    await assertCapturedTelemetryIsSafe(telemetryEvents);
   });
 
   test('keeps login and dashboard mobile layouts free of horizontal overflow', async ({ page }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
-    await installDeterministicMocks(page);
+    const { unexpectedApiRequests } = await installDeterministicMocks(page);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto('/login');
@@ -268,32 +302,68 @@ test.describe('Frontend Smoke & Privacy-Safe Telemetry', () => {
     );
     expect(dashboardOverflow).toBeLessThanOrEqual(1);
     expect(pageErrors).toEqual([]);
+    expect(unexpectedApiRequests).toEqual([]);
   });
 
   test('captures privacy-safe telemetry and meets /login performance baseline', async ({ page }) => {
-    const telemetryEvents = await installDeterministicMocks(page);
+    const { telemetryEvents, unexpectedApiRequests } = await installDeterministicMocks(page);
 
     await page.goto('/login', { waitUntil: 'load' });
     await expect(page.getByRole('heading', { name: /sign in to your account/i })).toBeVisible();
 
-    const metrics = await page.evaluate(() => {
+    // Wait for a real FCP paint entry instead of defaulting a missing entry to 0.
+    await page.waitForFunction(
+      () => performance.getEntriesByName('first-contentful-paint').length > 0,
+      { timeout: 5000 },
+    );
+
+    const navMetrics = await page.evaluate(() => {
       const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
       const fcp = performance.getEntriesByName('first-contentful-paint')[0];
       return {
-        ttfbMs: nav ? Math.round(Math.max(0, nav.responseStart)) : 0,
-        fcpMs: fcp ? Math.round(fcp.startTime) : 0,
-        domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd) : 0,
-        loadMs: nav ? Math.round(nav.loadEventEnd) : 0,
+        ttfbMs: nav ? Math.round(Math.max(0, nav.responseStart)) : -1,
+        fcpMs: fcp ? Math.round(fcp.startTime) : -1,
+        domContentLoadedMs: nav ? Math.round(nav.domContentLoadedEventEnd) : -1,
+        loadMs: nav ? Math.round(nav.loadEventEnd) : -1,
       };
     });
 
-    // Trigger visibility flush for CLS / LCP / INP reporting.
+    // Trigger pagehide flush so CLS / LCP / INP telemetry events are emitted.
     await page.evaluate(() => {
       window.dispatchEvent(new Event('pagehide'));
     });
-    await page.waitForTimeout(300);
+
+    await assertCapturedTelemetryIsSafe(telemetryEvents);
+    await expect
+      .poll(
+        () => telemetryEvents.some((e) => e.type === 'web_vital' && e.name === 'CLS'),
+        { timeout: 5000, message: 'Expected a CLS web_vital telemetry event after flush' },
+      )
+      .toBe(true);
+
+    const clsEvents = telemetryEvents.filter(
+      (e) => e.type === 'web_vital' && e.name === 'CLS' && typeof e.value === 'number',
+    );
+    const cls = clsEvents.length > 0 ? Number(clsEvents[clsEvents.length - 1].value) : -1;
+
+    const metrics = {
+      ...navMetrics,
+      cls,
+    };
 
     const budget = perfBaseline.routes['/login'];
+    const withinBudget =
+      metrics.ttfbMs >= 0 &&
+      metrics.fcpMs >= 0 &&
+      metrics.domContentLoadedMs >= 0 &&
+      metrics.loadMs >= 0 &&
+      metrics.cls >= 0 &&
+      metrics.ttfbMs <= budget.ttfbMs &&
+      metrics.fcpMs <= budget.fcpMs &&
+      metrics.domContentLoadedMs <= budget.domContentLoadedMs &&
+      metrics.loadMs <= budget.loadMs &&
+      metrics.cls <= budget.cls;
+
     const summary = {
       route: '/login',
       metrics,
@@ -302,13 +372,7 @@ test.describe('Frontend Smoke & Privacy-Safe Telemetry', () => {
       telemetryVitalNames: telemetryEvents
         .filter((e) => e.type === 'web_vital')
         .map((e) => e.name),
-      status:
-        metrics.ttfbMs <= budget.ttfbMs &&
-        metrics.fcpMs <= budget.fcpMs &&
-        metrics.domContentLoadedMs <= budget.domContentLoadedMs &&
-        metrics.loadMs <= budget.loadMs
-          ? 'pass'
-          : 'fail',
+      status: withinBudget ? 'pass' : 'fail',
     };
 
     const outputDir = path.join(__dirname, '..', 'test-results');
@@ -318,11 +382,14 @@ test.describe('Frontend Smoke & Privacy-Safe Telemetry', () => {
       JSON.stringify(summary, null, 2),
     );
 
-    assertNoSensitiveTelemetry(telemetryEvents);
-    expect(telemetryEvents.some((e) => e.type === 'web_vital')).toBe(true);
+    expect(unexpectedApiRequests).toEqual([]);
+    expect(metrics.ttfbMs).toBeGreaterThanOrEqual(0);
+    expect(metrics.fcpMs).toBeGreaterThanOrEqual(0);
     expect(metrics.ttfbMs).toBeLessThanOrEqual(budget.ttfbMs);
     expect(metrics.fcpMs).toBeLessThanOrEqual(budget.fcpMs);
     expect(metrics.domContentLoadedMs).toBeLessThanOrEqual(budget.domContentLoadedMs);
     expect(metrics.loadMs).toBeLessThanOrEqual(budget.loadMs);
+    expect(metrics.cls).toBeGreaterThanOrEqual(0);
+    expect(metrics.cls).toBeLessThanOrEqual(budget.cls);
   });
 });
