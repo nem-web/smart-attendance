@@ -4,28 +4,39 @@ export default function FaceOverlay({ faces, videoRef, mirrored = false }) {
   const [videoDimensions, setVideoDimensions] = useState(null);
 
   useEffect(() => {
-    if (videoRef.current && videoRef.current.video && videoRef.current.video.videoWidth) {
-      const videoEl = videoRef.current.video;
-      const newDims = {
-        width: videoEl.videoWidth,
-        height: videoEl.videoHeight,
-        displayWidth: videoEl.clientWidth,
-        displayHeight: videoEl.clientHeight
-      };
+    const video = videoRef.current?.video;
+    if (!video) return;
+
+    const measure = () => {
+      const { videoWidth: width, videoHeight: height, clientWidth: displayWidth,
+        clientHeight: displayHeight } = video;
+      if (!width || !height || !displayWidth || !displayHeight) {
+        setVideoDimensions(null);
+        return;
+      }
 
       setVideoDimensions(prev => {
-        if (!prev || 
-            prev.width !== newDims.width || 
-            prev.height !== newDims.height || 
-            prev.displayWidth !== newDims.displayWidth || 
-            prev.displayHeight !== newDims.displayHeight) {
-          return newDims;
+        if (prev?.width === width && prev.height === height &&
+            prev.displayWidth === displayWidth && prev.displayHeight === displayHeight) {
+          return prev;
         }
-        return prev;
+        return { width, height, displayWidth, displayHeight };
       });
-    }
-  }, [videoRef]); 
-  
+    };
+
+    video.addEventListener("loadedmetadata", measure);
+    video.addEventListener("resize", measure);
+    const observer = new ResizeObserver(measure);
+    observer.observe(video);
+    measure();
+
+    return () => {
+      video.removeEventListener("loadedmetadata", measure);
+      video.removeEventListener("resize", measure);
+      observer.disconnect();
+    };
+  }, [videoRef]);
+
   const { width: videoWidth, height: videoHeight, displayWidth, displayHeight } = videoDimensions || {};
 
   if (!videoWidth) return null;
