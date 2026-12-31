@@ -1,4 +1,6 @@
+import asyncio
 import httpx
+import structlog
 from typing import Optional, List, Dict, Any
 
 from app.services.qr_fallback import ML_ERROR, ML_TIMEOUT, ML_UNAVAILABLE
@@ -8,6 +10,81 @@ from app.core.config import (
     ML_SERVICE_TIMEOUT,
     ML_SERVICE_URL,
 )
+from app.db.mongo import db
+from app.middleware.correlation import get_security_correlation_id
+from app.schemas.attendance_security_event import (
+    MLEndpointId,
+    SecurityActorType,
+    SecurityEventCategory,
+    SecurityEventCreate,
+    SecurityEventMetadata,
+    SecurityEventOutcome,
+    SecurityEventType,
+    SecurityReasonCode,
+)
+from app.services.security_audit import SecurityAuditError, append_security_event
+
+logger = structlog.get_logger(__name__)
+
+ML_AUDIT_WRITE_TIMEOUT_SECONDS = 1.0
+
+_USER_INPUT_ML_ERROR_CODES = frozenset(
+    {
+        "NO_FACE_FOUND",
+        "MULTIPLE_FACES_FOUND",
+        "FACE_TOO_SMALL",
+        "INVALID_IMAGE",
+        "IMAGE_TOO_LARGE",
+        "INVALID_FORMAT",
+        "INVALID_DIMENSIONS",
+    }
+)
+
+_ENDPOINT_MAP = {
+    "/api/ml/encode-face": MLEndpointId.ENCODE_FACE,
+    "/api/ml/detect-faces": MLEndpointId.DETECT_FACES,
+    "/api/ml/batch-match": MLEndpointId.BATCH_MATCH,
+}
+
+
+def _resolve_ml_endpoint(endpoint: str) -> Optional[MLEndpointId]:
+    return _ENDPOINT_MAP.get(endpoint)
+
+
+async def _emit_ml_security_event(
+    *,
+    event_type: SecurityEventType,
+    reason_code: SecurityReasonCode,
+    endpoint: str,
+    http_status: Optional[int] = None,
+    timeout_ms: Optional[int] = None,
+) -> None:
+    """Best-effort emission of ML technical-failure events; never masks ML errors."""
+    try:
+        payload = SecurityEventCreate(
+            event_type=event_type,
+            category=SecurityEventCategory.TECHNICAL_FAILURE,
+            outcome_status=SecurityEventOutcome.FAILED,
+            reason_code=reason_code,
+            source="ml_client",
+            actor_type=SecurityActorType.SYSTEM,
+            metadata=SecurityEventMetadata(
+                ml_endpoint=_resolve_ml_endpoint(endpoint),
+                http_status=http_status,
+                timeout_ms=timeout_ms,
+            ),
+        )
+        await asyncio.wait_for(
+            append_security_event(db, payload),
+            timeout=ML_AUDIT_WRITE_TIMEOUT_SECONDS,
+        )
+    except (asyncio.TimeoutError, SecurityAuditError, Exception) as exc:
+        logger.warning(
+            "ml_security_audit_failed",
+            event_type=event_type.value,
+            reason_code=reason_code.value,
+            error_type=type(exc).__name__,
+        )
 
 
 class MLServiceError(RuntimeError):
@@ -66,26 +143,74 @@ class MLClient:
         """
         Make HTTP request to ML service with retry logic
         """
-        self._ensure_ml_api_key_configured()
+        try:
+            self._ensure_ml_api_key_configured()
+        except RuntimeError:
+            await _emit_ml_security_event(
+                event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
+                reason_code=SecurityReasonCode.ML_API_KEY_MISSING,
+                endpoint=endpoint,
+            )
+            raise
 
         try:
+            headers: Dict[str, str] = {}
+            corr_id = get_security_correlation_id()
+            if isinstance(corr_id, str) and corr_id:
+                headers["X-Correlation-ID"] = corr_id
+
             response = await self.client.request(
-                method=method, url=endpoint, json=json_data
+                method=method,
+                url=endpoint,
+                json=json_data,
+                headers=headers or None,
             )
             response.raise_for_status()
-            return response.json()
+            data = response.json()
+            if isinstance(data, dict) and data.get("success") is False:
+                err_code = data.get("error_code")
+                if err_code not in _USER_INPUT_ML_ERROR_CODES:
+                    await _emit_ml_security_event(
+                        event_type=SecurityEventType.ML_INFERENCE_FAILED,
+                        reason_code=SecurityReasonCode.ML_INFERENCE_ERROR,
+                        endpoint=endpoint,
+                        http_status=response.status_code,
+                    )
+            return data
 
         except httpx.TimeoutException:
             if retries < self.max_retries:
                 return await self._make_request(
                     method, endpoint, json_data, retries + 1
                 )
+            bounded_timeout_ms = max(1, min(300000, int(float(self.timeout) * 1000)))
+            await _emit_ml_security_event(
+                event_type=SecurityEventType.ML_TIMEOUT,
+                reason_code=SecurityReasonCode.ML_TIMEOUT,
+                endpoint=endpoint,
+                timeout_ms=bounded_timeout_ms,
+            )
             raise MLServiceError(
                 f"ML Service timeout after {self.max_retries} retries", ML_TIMEOUT
             )
 
         except httpx.HTTPStatusError as e:
-            gateway_down = e.response.status_code in (502, 503, 504)
+            status_code = e.response.status_code
+            gateway_down = status_code in (502, 503, 504)
+            if gateway_down:
+                await _emit_ml_security_event(
+                    event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
+                    reason_code=SecurityReasonCode.ML_UNAVAILABLE,
+                    endpoint=endpoint,
+                    http_status=status_code,
+                )
+            elif status_code >= 500:
+                await _emit_ml_security_event(
+                    event_type=SecurityEventType.ML_INFERENCE_FAILED,
+                    reason_code=SecurityReasonCode.ML_INFERENCE_ERROR,
+                    endpoint=endpoint,
+                    http_status=status_code,
+                )
             raise MLServiceError(
                 f"ML Service error: {e.response.status_code} - {e.response.text}",
                 ML_UNAVAILABLE if gateway_down else ML_ERROR,
@@ -96,6 +221,11 @@ class MLClient:
                 return await self._make_request(
                     method, endpoint, json_data, retries + 1
                 )
+            await _emit_ml_security_event(
+                event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
+                reason_code=SecurityReasonCode.ML_UNAVAILABLE,
+                endpoint=endpoint,
+            )
             raise MLServiceError(
                 f"ML Service communication error: {str(e)}",
                 ML_UNAVAILABLE if isinstance(e, httpx.TransportError) else ML_ERROR,

@@ -20,6 +20,7 @@ from app.db.mongo import db
 from app.services.attendance_device_service import (
     AttendanceDeviceConflict,
     RecoveryVerificationRequired,
+    emit_device_auth_rejection_event,
     enroll_or_replace,
     get_active_credential,
     get_status,
@@ -306,6 +307,7 @@ async def authenticate_verify(
         user_doc = await _load_user(current_user)
         credential_id = body.get("id") if isinstance(body, dict) else None
         if not await is_registry_active(db, user_doc["_id"], credential_id):
+            await emit_device_auth_rejection_event(db, user_doc["_id"], credential_id)
             raise HTTPException(
                 status_code=403,
                 detail="This attendance device is not the active device",

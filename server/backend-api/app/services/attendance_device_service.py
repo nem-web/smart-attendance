@@ -27,8 +27,28 @@ from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
+import structlog
+
+from app.middleware.correlation import get_security_correlation_id
+from app.schemas.attendance_security_event import (
+    SecurityActorRole,
+    SecurityActorType,
+    SecurityEventCategory,
+    SecurityEventCreate,
+    SecurityEventMetadata,
+    SecurityEventOutcome,
+    SecurityEventType,
+    SecurityReasonCode,
+    VerificationMethod,
+)
+from app.services.security_audit import (
+    SecurityAuditError,
+    append_security_event,
+    hmac_digest,
+)
 
 logger = logging.getLogger(__name__)
+audit_logger = structlog.get_logger(__name__)
 
 ACTIVE = "active"
 PENDING = "pending"
@@ -67,16 +87,323 @@ def credential_id_hash(credential_id):
 
 
 async def _audit(db, event, user_id, cred_hash, previous_hash=None, reason=None):
-    await db[AUDIT].insert_one(
-        {
-            "event": event,
-            "user_id": user_id,
-            "credential_id_hash": cred_hash,
-            "previous_credential_id_hash": previous_hash,
-            "reason": reason,
-            "created_at": _now(),
-        }
+    created_at = _now()
+    doc = {
+        "event": event,
+        "user_id": user_id,
+        "credential_id_hash": cred_hash,
+        "previous_credential_id_hash": previous_hash,
+        "reason": reason,
+        "created_at": created_at,
+    }
+    if event in ("enrolled", "replaced", "revoked"):
+        doc["security_event_retry_count"] = 0
+        corr_id = get_security_correlation_id()
+        if corr_id:
+            doc["security_correlation_id"] = corr_id
+        try:
+            doc["security_event_credential_hmac"] = hmac_digest(
+                cred_hash, purpose="device_credential"
+            )
+            if previous_hash:
+                doc["security_event_prev_credential_hmac"] = hmac_digest(
+                    previous_hash, purpose="device_credential"
+                )
+        except SecurityAuditError:
+            pass
+    res = await db[AUDIT].insert_one(doc)
+    return str(res.inserted_id), created_at
+
+
+def _build_device_lifecycle_event(
+    *,
+    audit_event: str,
+    audit_id: str,
+    occurred_at: datetime,
+    user_id,
+    cred_hash: str,
+    previous_hash: str | None = None,
+    actor_role: SecurityActorRole = SecurityActorRole.STUDENT,
+    cred_hmac_override: str | None = None,
+    prev_hmac_override: str | None = None,
+) -> SecurityEventCreate | None:
+    if audit_event == "enrolled":
+        event_type = SecurityEventType.DEVICE_REGISTERED
+        reason_code = SecurityReasonCode.DEVICE_ENROLLED
+    elif audit_event == "replaced":
+        event_type = SecurityEventType.DEVICE_REPLACED
+        reason_code = SecurityReasonCode.DEVICE_REPLACED
+    elif audit_event == "revoked":
+        event_type = SecurityEventType.DEVICE_REVOKED
+        reason_code = SecurityReasonCode.DEVICE_REVOKED
+    else:
+        return None
+
+    cred_hmac = cred_hmac_override or hmac_digest(
+        cred_hash, purpose="device_credential"
     )
+    prev_hmac = prev_hmac_override or (
+        hmac_digest(previous_hash, purpose="device_credential")
+        if previous_hash
+        else None
+    )
+    uid_str = str(user_id)
+    return SecurityEventCreate(
+        event_type=event_type,
+        category=SecurityEventCategory.LIFECYCLE,
+        outcome_status=SecurityEventOutcome.SUCCEEDED,
+        reason_code=reason_code,
+        source="attendance_device_service",
+        occurred_at=occurred_at,
+        actor_type=SecurityActorType.USER,
+        actor_role=actor_role,
+        actor_id=uid_str,
+        student_id=uid_str,
+        idempotency_key=f"device:{audit_event}:{audit_id}",
+        metadata=SecurityEventMetadata(
+            credential_id_hmac=cred_hmac,
+            previous_credential_id_hmac=prev_hmac,
+            verification_method=VerificationMethod.WEBAUTHN,
+        ),
+    )
+
+
+async def _emit_device_lifecycle_security_event(
+    db,
+    *,
+    audit_event: str,
+    audit_id: str,
+    occurred_at: datetime,
+    user_id,
+    cred_hash: str,
+    previous_hash: str | None = None,
+    actor_role: SecurityActorRole = SecurityActorRole.STUDENT,
+) -> None:
+    """Best-effort bridge to `attendance_security_events`.
+
+    Never rolls back device revocation/enrollment; on failure, marks the
+    legacy audit document so `reconcile_pending_device_security_events()` can
+    replay it idempotently with the same `audit_id`.
+    """
+    try:
+        payload = _build_device_lifecycle_event(
+            audit_event=audit_event,
+            audit_id=audit_id,
+            occurred_at=occurred_at,
+            user_id=user_id,
+            cred_hash=cred_hash,
+            previous_hash=previous_hash,
+            actor_role=actor_role,
+        )
+        if payload is None:
+            return
+        result = await append_security_event(db, payload)
+        try:
+            await db[AUDIT].update_one(
+                {
+                    "_id": ObjectId(audit_id)
+                    if ObjectId.is_valid(audit_id)
+                    else audit_id
+                },
+                {
+                    "$set": {
+                        "security_event_synced": True,
+                        "security_event_id": result.event_id,
+                        "security_event_synced_at": _now(),
+                    },
+                    "$unset": {
+                        "security_event_sync_failed": "",
+                        "security_event_sync_error": "",
+                    },
+                },
+            )
+        except Exception as mark_exc:
+            audit_logger.warning(
+                "device_security_audit_mark_synced_failed",
+                audit_event=audit_event,
+                error_type=type(mark_exc).__name__,
+            )
+    except (SecurityAuditError, Exception) as exc:
+        audit_logger.error(
+            "device_security_audit_bridge_failed",
+            audit_event=audit_event,
+            audit_id=audit_id,
+            error_type=type(exc).__name__,
+        )
+        try:
+            await db[AUDIT].update_one(
+                {
+                    "_id": ObjectId(audit_id)
+                    if ObjectId.is_valid(audit_id)
+                    else audit_id
+                },
+                {
+                    "$set": {
+                        "security_event_synced": False,
+                        "security_event_sync_failed": True,
+                        "security_event_sync_error": type(exc).__name__,
+                    }
+                },
+            )
+        except Exception as mark_exc:
+            audit_logger.warning(
+                "device_security_audit_mark_failed_update_error",
+                audit_event=audit_event,
+                audit_id=audit_id,
+                error_type=type(mark_exc).__name__,
+            )
+
+
+MAX_SECURITY_EVENT_RECONCILE_RETRIES = 10
+
+
+async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict:
+    """Reconcile legacy `attendance_device_audit` records missing security events."""
+    synced = 0
+    failed = 0
+    now = _now()
+    cursor = (
+        db[AUDIT]
+        .find(
+            {
+                "event": {"$in": ["enrolled", "replaced", "revoked"]},
+                "security_event_synced": {"$ne": True},
+                "security_event_permanently_failed": {"$ne": True},
+                "$or": [
+                    {"security_event_next_retry_at": {"$exists": False}},
+                    {"security_event_next_retry_at": {"$lte": now}},
+                ],
+            }
+        )
+        .sort([("security_event_retry_count", 1), ("created_at", 1)])
+    )
+    processed = 0
+    async for doc in cursor:
+        if processed >= limit:
+            break
+        processed += 1
+        audit_id = str(doc["_id"])
+        occurred_at = doc.get("created_at") or _now()
+        if occurred_at.tzinfo is None:
+            occurred_at = occurred_at.replace(tzinfo=timezone.utc)
+        try:
+            payload = _build_device_lifecycle_event(
+                audit_event=doc["event"],
+                audit_id=audit_id,
+                occurred_at=occurred_at,
+                user_id=doc["user_id"],
+                cred_hash=doc["credential_id_hash"],
+                previous_hash=doc.get("previous_credential_id_hash"),
+                cred_hmac_override=doc.get("security_event_credential_hmac"),
+                prev_hmac_override=doc.get("security_event_prev_credential_hmac"),
+            )
+            if payload is None:
+                continue
+            result = await append_security_event(
+                db,
+                payload,
+                server_correlation_id=doc.get("security_correlation_id"),
+            )
+            await db[AUDIT].update_one(
+                {"_id": doc["_id"]},
+                {
+                    "$set": {
+                        "security_event_synced": True,
+                        "security_event_id": result.event_id,
+                        "security_event_synced_at": _now(),
+                    },
+                    "$unset": {
+                        "security_event_sync_failed": "",
+                        "security_event_sync_error": "",
+                        "security_event_next_retry_at": "",
+                        "security_event_retry_count": "",
+                    },
+                },
+            )
+            synced += 1
+        except (SecurityAuditError, Exception) as exc:
+            failed += 1
+            next_retries = int(doc.get("security_event_retry_count") or 0) + 1
+            backoff_minutes = min(60, 5 * (2 ** min(next_retries - 1, 4)))
+            fail_update = {
+                "security_event_synced": False,
+                "security_event_sync_failed": True,
+                "security_event_sync_error": type(exc).__name__,
+                "security_event_retry_count": next_retries,
+                "security_event_next_retry_at": _now()
+                + timedelta(minutes=backoff_minutes),
+            }
+            if next_retries >= MAX_SECURITY_EVENT_RECONCILE_RETRIES:
+                fail_update["security_event_permanently_failed"] = True
+            await db[AUDIT].update_one({"_id": doc["_id"]}, {"$set": fail_update})
+            audit_logger.error(
+                "device_security_audit_reconcile_failed",
+                audit_id=audit_id,
+                error_type=type(exc).__name__,
+                retry_count=next_retries,
+            )
+    return {"processed": processed, "synced": synced, "failed": failed}
+
+
+async def emit_device_auth_rejection_event(
+    db,
+    user_id,
+    credential_id_b64: str | None = None,
+    *,
+    reason_override: SecurityReasonCode | None = None,
+) -> None:
+    """Best-effort security event for unregistered or unauthorized device attempts."""
+    try:
+        cred_hmac = None
+        cred_doc = None
+        if credential_id_b64:
+            try:
+                cred_hash = credential_id_hash(credential_id_b64)
+                cred_hmac = hmac_digest(cred_hash, purpose="device_credential")
+                cred_doc = await db[REGISTRY].find_one(
+                    {"credential_id_hash": cred_hash}
+                )
+            except Exception:
+                cred_doc = None
+
+        active = await get_active_credential(db, user_id)
+        if reason_override == SecurityReasonCode.DEVICE_MISMATCH or (
+            cred_doc is not None and cred_doc.get("user_id") != user_id
+        ):
+            event_type = SecurityEventType.DEVICE_UNAUTHORIZED_ATTEMPT
+            reason_code = SecurityReasonCode.DEVICE_MISMATCH
+        elif cred_doc is not None and cred_doc.get("status") == REVOKED:
+            event_type = SecurityEventType.DEVICE_UNAUTHORIZED_ATTEMPT
+            reason_code = SecurityReasonCode.DEVICE_INACTIVE
+        elif active is not None:
+            event_type = SecurityEventType.DEVICE_UNAUTHORIZED_ATTEMPT
+            reason_code = SecurityReasonCode.DEVICE_MISMATCH
+        else:
+            event_type = SecurityEventType.DEVICE_UNREGISTERED_ATTEMPT
+            reason_code = SecurityReasonCode.DEVICE_UNREGISTERED
+
+        uid_str = str(user_id)
+        payload = SecurityEventCreate(
+            event_type=event_type,
+            category=SecurityEventCategory.SECURITY_REJECTION,
+            outcome_status=SecurityEventOutcome.REJECTED,
+            reason_code=reason_code,
+            source="attendance_device_service",
+            actor_type=SecurityActorType.USER,
+            actor_role=SecurityActorRole.STUDENT,
+            actor_id=uid_str,
+            student_id=uid_str,
+            metadata=SecurityEventMetadata(
+                credential_id_hmac=cred_hmac,
+                verification_method=VerificationMethod.WEBAUTHN,
+            ),
+        )
+        await append_security_event(db, payload)
+    except (SecurityAuditError, Exception) as exc:
+        audit_logger.error(
+            "device_auth_rejection_audit_failed",
+            error_type=type(exc).__name__,
+        )
 
 
 async def _mirror_status(db, user_id, credential_id_b64, status, cred_hash):
@@ -177,6 +504,12 @@ async def enroll_or_replace(db, user_doc, verification, recovery_verified=False)
 
     existing = await db[REGISTRY].find_one({"credential_id_hash": cred_hash})
     if existing is not None and existing.get("user_id") != user_id:
+        await emit_device_auth_rejection_event(
+            db,
+            user_id,
+            credential_id_b64,
+            reason_override=SecurityReasonCode.DEVICE_MISMATCH,
+        )
         raise AttendanceDeviceConflict(
             "This credential is already registered to another account."
         )
@@ -242,7 +575,17 @@ async def enroll_or_replace(db, user_doc, verification, recovery_verified=False)
             await _mirror_status(
                 db, user_id, active["credential_id"], REVOKED, active_hash
             )
-            await _audit(db, "revoked", user_id, active_hash, reason="replaced")
+            rev_audit_id, rev_at = await _audit(
+                db, "revoked", user_id, active_hash, reason="replaced"
+            )
+            await _emit_device_lifecycle_security_event(
+                db,
+                audit_event="revoked",
+                audit_id=rev_audit_id,
+                occurred_at=rev_at,
+                user_id=user_id,
+                cred_hash=active_hash,
+            )
         activated = await db[REGISTRY].find_one_and_update(
             {"_id": staged_id, "status": PENDING},
             {
@@ -280,11 +623,21 @@ async def enroll_or_replace(db, user_doc, verification, recovery_verified=False)
                     }
                 },
             )
-    await _audit(
+    audit_event = "replaced" if active is not None else "enrolled"
+    audit_id, audit_at = await _audit(
         db,
-        "replaced" if active is not None else "enrolled",
+        audit_event,
         user_id,
         cred_hash,
+        previous_hash=active_hash,
+    )
+    await _emit_device_lifecycle_security_event(
+        db,
+        audit_event=audit_event,
+        audit_id=audit_id,
+        occurred_at=audit_at,
+        user_id=user_id,
+        cred_hash=cred_hash,
         previous_hash=active_hash,
     )
     await db.users.update_one(
@@ -328,9 +681,19 @@ async def revoke_active(db, user_doc, recovery_verified=False, reason="user_revo
     await _mirror_status(
         db, user_id, active["credential_id"], REVOKED, active["credential_id_hash"]
     )
-    await _audit(db, "revoked", user_id, active["credential_id_hash"], reason=reason)
+    rev_audit_id, rev_at = await _audit(
+        db, "revoked", user_id, active["credential_id_hash"], reason=reason
+    )
     await db.users.update_one(
         {"_id": user_id}, {"$unset": {"attendance_credential_hash": ""}}
+    )
+    await _emit_device_lifecycle_security_event(
+        db,
+        audit_event="revoked",
+        audit_id=rev_audit_id,
+        occurred_at=rev_at,
+        user_id=user_id,
+        cred_hash=active["credential_id_hash"],
     )
     return await get_status(db, user_id)
 
