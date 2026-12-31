@@ -387,7 +387,6 @@ async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict
             {
                 "event": {"$in": ["enrolled", "replaced", "revoked"]},
                 "security_event_synced": {"$ne": True},
-                "security_event_permanently_failed": {"$ne": True},
                 "security_event_quarantined": {"$ne": True},
                 "$or": [
                     {"security_event_next_retry_at": {"$exists": False}},
@@ -459,7 +458,13 @@ async def reconcile_pending_device_security_events(db, limit: int = 100) -> dict
                 "security_event_retry_count": next_retries,
                 "security_event_next_retry_at": _now() + backoff_delta,
             }
-            await db[AUDIT].update_one({"_id": doc["_id"]}, {"$set": fail_update})
+            await db[AUDIT].update_one(
+                {"_id": doc["_id"]},
+                {
+                    "$set": fail_update,
+                    "$unset": {"security_event_permanently_failed": ""},
+                },
+            )
             audit_logger.error(
                 "device_security_audit_reconcile_failed",
                 audit_id=audit_id,
