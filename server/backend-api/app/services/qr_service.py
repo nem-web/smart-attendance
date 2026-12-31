@@ -13,6 +13,7 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 from app.db.mongo import db
 from app.db.nonce_store import consume_nonce, release_nonce
 from app.services import attendance_socket_service as sessions
+from app.services import qr_fallback
 from app.services.attendance_ledger import is_subject_teacher, record_marks
 from app.utils.geo import calculate_distance
 from app.utils.school_time import school_today
@@ -154,11 +155,15 @@ async def validate_qr_and_mark(
                 409, "QR code already used. Check attendance before retrying."
             )
 
+        # The reason describes the session's equipment. It is never evidence
+        # against the student, so it does not affect proxy_suspected.
+        fallback = qr_fallback.receipt(live)
         record = {
             **key,
             "_id": ObjectId(),
             "marked_at": datetime.now(timezone.utc).isoformat(),
-            "method": "qr",
+            "method": "qr_fallback" if fallback else "qr",
+            **({"fallback": fallback} if fallback else {}),
             "nonce": claims["nonce"],
             "session_id": session_id,
             "teacher_id": claims["teacher_id"],
@@ -173,9 +178,14 @@ async def validate_qr_and_mark(
                 course_oid,
                 day,
                 {student_oid: True},
-                method="signed_qr",
+                method="qr_fallback" if fallback else "signed_qr",
                 qr_receipt=record,
-                scan_audit={student_oid: audit},
+                scan_audit={
+                    student_oid: {
+                        **audit,
+                        **({"fallbackReason": fallback["reason"]} if fallback else {}),
+                    }
+                },
             )
         except DuplicateKeyError as exc:
             raise HTTPException(

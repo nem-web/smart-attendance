@@ -6,7 +6,7 @@ import { X, MapPin, Loader2 } from "lucide-react";
 import PropTypes from 'prop-types';
 import toast from 'react-hot-toast';
 
-export default function StartAttendanceModal({ sessionId, subjectId, onClose }) {
+export default function StartAttendanceModal({ sessionId, subjectId, onClose, onSaved, ...fallback }) {
   // The Generate QR button is gone by the time the live view can fail.
   useEffect(() => {
     const opener = document.activeElement;
@@ -95,7 +95,9 @@ export default function StartAttendanceModal({ sessionId, subjectId, onClose }) 
         sessionId={actualSessionId}
         subjectId={subjectId}
         onClose={onClose}
+        onSaved={onSaved}
         initialLocation={teacherLocation}
+        {...fallback}
       />
     );
   }
@@ -170,11 +172,15 @@ StartAttendanceModal.propTypes = {
   sessionId: PropTypes.string,
   subjectId: PropTypes.string,
   onClose: PropTypes.func.isRequired,
+  onSaved: PropTypes.func,
+  mode: PropTypes.oneOf(["qr", "face"]),
+  fallbackLabel: PropTypes.string,
+  facePresentIds: PropTypes.arrayOf(PropTypes.string),
 };
 
 // Keep one native dialog above both boundaries. Hiding the view during
 // confirmation preserves its owner, the live subscription and the active tab.
-function AttendanceSession({ onClose, ...session }) {
+function AttendanceSession({ onClose, onSaved, ...session }) {
   const dialog = useRef(null);
   const previousFocus = useRef(null);
   const keep = useRef(null);
@@ -270,7 +276,10 @@ function AttendanceSession({ onClose, ...session }) {
             lostSession={lostSession}
             atRiskRef={atRiskRef}
             onClose={requestClose}
-            onSaved={onClose}
+            onSaved={() => {
+              onSaved?.();
+              onClose();
+            }}
           />
         </ErrorBoundary>
       </div>

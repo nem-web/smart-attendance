@@ -323,6 +323,22 @@
     "class_default": "Class"
   },
   "mark_attendance": {
+    "qr_fallback": {
+      "title": "QR fallback",
+      "allow": "Allow QR check-in if face recognition fails",
+      "help": "Only for technical failures. Students who are not recognised, or who fail the liveness check, cannot use it.",
+      "start": "Start QR fallback",
+      "spoof": "A face failed the liveness check. Check that student in person. QR fallback is not available for this.",
+      "unknown": "A face was not recognised. Check that student in person. QR fallback is not available for this.",
+      "no_answer": "The server did not answer. Check your connection and try again.",
+      "reasons": {
+        "ml_timeout": "Face recognition is taking too long to respond.",
+        "ml_unavailable": "The face recognition service is unavailable.",
+        "ml_error": "The face recognition service reported an error.",
+        "camera_unavailable": "The camera is unavailable.",
+        "network_interruption": "The connection to the server was interrupted."
+      }
+    },
     "title": "Start attendance session",
     "subtitle": "Use face recognition to mark students present in real-time",
     "start_qr_session": "Start QR Session",

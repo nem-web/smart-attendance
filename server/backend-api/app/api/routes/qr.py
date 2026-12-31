@@ -56,4 +56,6 @@ async def qr_mark_attendance(
         student_id=record["student_id"],
         proxy_suspected=record["proxy_suspected"],
         distance=record["distance"],
+        method=record.get("method", "qr"),
+        fallback_reason=(record.get("fallback") or {}).get("reason"),
     )

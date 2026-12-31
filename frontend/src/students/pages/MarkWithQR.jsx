@@ -32,6 +32,7 @@ export default function MarkWithQR() {
     const preparedScan = useRef(null);
     const [status, setStatus] = useState("idle"); // idle, scanning, geolocating, submitting, success, error, verifying_bio
     const [errorMsg, setErrorMsg] = useState("");
+    const [usedFallback, setUsedFallback] = useState(false);
     const [showDeviceBindingModal, setShowDeviceBindingModal] = useState(false);
     const [userEmail, setUserEmail] = useState("");
 
@@ -117,6 +118,7 @@ export default function MarkWithQR() {
                 location: scan.location,
                 webauthn_credential: scan.credential,
             });
+            setUsedFallback(response.data.method === "qr_fallback");
             setStatus(response.data.proxy_suspected ? "proxy" : "success");
             sessionStorage.removeItem("deviceBindingRequired");
         } catch (error) {
@@ -242,6 +244,11 @@ export default function MarkWithQR() {
                             <p className="text-[var(--text-body)]">
                                 Your attendance has been marked successfully. Have a great class!
                             </p>
+                            {usedFallback && (
+                                <p className="text-sm text-[var(--text-body)]">
+                                    Checked in by QR because face recognition is unavailable in this class.
+                                </p>
+                            )}
                         </div>
                         <button
                             onClick={() => navigate("/student-dashboard")}
