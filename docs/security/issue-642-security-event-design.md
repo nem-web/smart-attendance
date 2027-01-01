@@ -263,3 +263,25 @@
 4. **Audit Read Access Control:** Confirm `admin`-only reads initially (with `student`/`parent` denied and teacher access deferred).
 5. **Critical Event Failure Policy:** Confirm fail-closed (`503`) for `fallback.accepted` & state-mutating `admin.*`, transactional/non-blocking-revocation handling for `device.revoked`, and non-blocking `technical_failure` logging for `ml.*`.
 6. **Producer Integration Boundaries (#597 / #663):** Confirm sequencing with open signed-QR (#597) and session-closing (#663) PRs.
+
+---
+
+## 17. Implemented Operations, Access Control, Retention & Investigation Guide
+
+### Producer Coverage
+- **Device & WebAuthn (`app/services/attendance_device_service.py`, `app/api/routes/webauthn.py`, `app/core/scheduler.py`)**: `device.registered`, `device.replaced`, `device.revoked`, `device.unauthorized_attempt`, `device.unregistered_attempt`, plus periodic outbox reconciliation with capped backoff, quarantine, and idempotent manual replay.
+- **Signed QR (`app/services/qr_service.py`, `app/api/routes/qr.py`)**: `qr.invalid_attempt` (`QR_INVALID_TOKEN`, `QR_FUTURE_TIMESTAMP`), `qr.expired_attempt` (`QR_EXPIRED`), `qr.replayed_attempt` (`QR_NONCE_REPLAY`), `qr.unauthorized_attempt` (`QR_COURSE_FORBIDDEN`, `QR_NOT_ENROLLED`, `QR_ACTOR_MISMATCH`).
+- **Face & Liveness (`app/api/routes/attendance.py`, `app/services/attendance_socket_service.py`, `app/services/security_audit.py`)**: `liveness.verification_rejected` (`LIVENESS_SPOOF_DETECTED`), `face.verification_rejected` (`FACE_MISMATCH`).
+- **ML Technical Failures (`app/services/ml_client.py`)**: `ml.service_unavailable` (`ML_UNAVAILABLE`, `ML_API_KEY_MISSING`), `ml.timeout` (`ML_TIMEOUT`), `ml.inference_failed` (`ML_INFERENCE_ERROR`). Always categorized as `technical_failure`, never `security_rejection` or fraud.
+- **Technical Fallback (`app/services/attendance_socket_service.py`, `app/services/qr_service.py`)**: `fallback.initiated` (`FALLBACK_INITIATED`), `fallback.rejected` (`FALLBACK_REJECTED`), `fallback.accepted` (`FALLBACK_ACCEPTED`). Initiated and accepted fallback events are recorded as `administrative_decision` (never fraud).
+- **Admin Review Endpoints**: Dedicated admin query/decision endpoints (`admin.*`) are scoped to #643.
+
+### Access Restrictions, Retention & Redaction
+- **Write Access**: Only internal backend services call `append_security_event(db, payload)` (append-only; no public write/update/delete routes).
+- **Read Access**: Direct database/operational access only in Issue #642; admin query APIs are scoped to #643.
+- **Retention**: `idx_sec_recorded_at_ttl` (`app/db/indexes.py`) enforces a `180`-day TTL (`15,552,000` seconds) on `recorded_at`.
+- **Redaction & HMAC Rules**: `SecurityEventMetadata` (`extra="forbid"`) rejects arbitrary keys. Raw QR tokens, nonces, WebAuthn keys/credentials, raw biometric frames, embeddings, and HMAC secrets are never persisted or logged. Credential IDs and QR nonces are pseudonymized with `hmac_digest(...)`; idempotency keys use `SECURITY_AUDIT_IDEMPOTENCY_HMAC_KEY`.
+
+### Technical Fallback Semantics & Safe Investigation
+- **Technical Failures vs. Fraud**: ML outages, timeouts, 5xx inference errors, and session-level `qr_fallback` openings describe technical/equipment conditions and must never be counted as spoof/fraud signals.
+- **Safe Investigation**: Query `attendance_security_events` by `correlation_id`, `actor_id`, `subject_id`, `attendance_session_id`, or `event_type` + `recorded_at` range. Correlate across `backend-api` and `ml-service` logs using `correlation_id` without exposing HMAC keys or raw client payloads.

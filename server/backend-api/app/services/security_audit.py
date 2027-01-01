@@ -37,6 +37,7 @@ Migration, Cutover & Rollback Policy:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import asyncio
 import hashlib
 import hmac
 import json
@@ -55,9 +56,17 @@ from ..db.indexes import (
 )
 from ..middleware.correlation import get_security_correlation_id
 from ..schemas.attendance_security_event import (
+    ConfidenceBucket,
+    EVENT_CATEGORY_MAP,
+    SecurityActorRole,
+    SecurityActorType,
     SecurityEventCreate,
+    SecurityEventMetadata,
+    SecurityEventOutcome,
     SecurityEventRecord,
     SecurityEventType,
+    SecurityReasonCode,
+    VerificationMethod,
     normalize_security_event,
 )
 
@@ -66,6 +75,7 @@ logger = structlog.get_logger(__name__)
 SECURITY_EVENTS_COLLECTION = "attendance_security_events"
 MIN_HMAC_KEY_LENGTH = 32
 STABLE_IDEMPOTENCY_KEY_VERSION = "stable"
+AUDIT_WRITE_TIMEOUT_SECONDS = 1.0
 
 
 class SecurityAuditError(Exception):
@@ -541,3 +551,105 @@ async def append_security_event(
         idempotency_fingerprint=record.idempotency_fingerprint,
         idempotency_key_version=record.idempotency_key_version,
     )
+
+
+async def emit_face_liveness_security_event(
+    db,
+    *,
+    event_type: SecurityEventType,
+    reason_code: SecurityReasonCode,
+    source: str,
+    actor_id: Optional[str] = None,
+    actor_role: Optional[SecurityActorRole] = None,
+    subject_id: Optional[str] = None,
+    attendance_session_id: Optional[str] = None,
+    liveness_passed: Optional[bool] = None,
+    confidence_bucket: Optional[ConfidenceBucket] = None,
+) -> None:
+    """Best-effort emission for face/liveness security outcomes; never raises."""
+    try:
+        resolved_actor_role = actor_role if actor_id else None
+        payload = SecurityEventCreate(
+            event_type=event_type,
+            category=EVENT_CATEGORY_MAP[event_type],
+            outcome_status=SecurityEventOutcome.REJECTED,
+            reason_code=reason_code,
+            source=source,
+            actor_type=(
+                SecurityActorType.USER if actor_id else SecurityActorType.SYSTEM
+            ),
+            actor_role=resolved_actor_role,
+            actor_id=actor_id,
+            subject_id=subject_id,
+            attendance_session_id=attendance_session_id,
+            metadata=SecurityEventMetadata(
+                verification_method=VerificationMethod.FACE,
+                liveness_passed=liveness_passed,
+                confidence_bucket=confidence_bucket,
+            ),
+        )
+        await asyncio.wait_for(
+            append_security_event(db, payload),
+            timeout=AUDIT_WRITE_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "face_liveness_security_audit_failed",
+            event_type=event_type.value,
+            reason_code=reason_code.value,
+            error_type=type(exc).__name__,
+        )
+
+
+async def emit_fallback_security_event(
+    db,
+    *,
+    event_type: SecurityEventType,
+    reason_code: SecurityReasonCode,
+    outcome_status: SecurityEventOutcome,
+    source: str,
+    actor_id: Optional[str] = None,
+    actor_role: Optional[SecurityActorRole] = None,
+    student_id: Optional[str] = None,
+    subject_id: Optional[str] = None,
+    attendance_session_id: Optional[str] = None,
+    attendance_id: Optional[str] = None,
+    fallback_method: str = "qr_fallback",
+    verification_method: Optional[VerificationMethod] = None,
+    idempotency_key: Optional[str] = None,
+) -> None:
+    """Best-effort emission for technical fallback decisions; never raises."""
+    try:
+        resolved_actor_role = actor_role if actor_id else None
+        payload = SecurityEventCreate(
+            event_type=event_type,
+            category=EVENT_CATEGORY_MAP[event_type],
+            outcome_status=outcome_status,
+            reason_code=reason_code,
+            source=source,
+            actor_type=(
+                SecurityActorType.USER if actor_id else SecurityActorType.SYSTEM
+            ),
+            actor_role=resolved_actor_role,
+            actor_id=actor_id,
+            student_id=student_id,
+            subject_id=subject_id,
+            attendance_session_id=attendance_session_id,
+            attendance_id=attendance_id,
+            idempotency_key=idempotency_key,
+            metadata=SecurityEventMetadata(
+                fallback_method=fallback_method,
+                verification_method=verification_method,
+            ),
+        )
+        await asyncio.wait_for(
+            append_security_event(db, payload),
+            timeout=AUDIT_WRITE_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "fallback_security_audit_failed",
+            event_type=event_type.value,
+            reason_code=reason_code.value,
+            error_type=type(exc).__name__,
+        )

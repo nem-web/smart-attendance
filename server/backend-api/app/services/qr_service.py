@@ -1,5 +1,6 @@
 """Session-bound QR issuance and durable, per-student check-ins."""
 
+import asyncio
 import logging
 import time
 from datetime import datetime, timezone
@@ -12,15 +13,99 @@ from pymongo.errors import DuplicateKeyError, PyMongoError
 
 from app.db.mongo import db
 from app.db.nonce_store import consume_nonce, release_nonce
+from app.schemas.attendance_security_event import (
+    SecurityActorRole,
+    SecurityActorType,
+    SecurityEventCategory,
+    SecurityEventCreate,
+    SecurityEventMetadata,
+    SecurityEventOutcome,
+    SecurityEventType,
+    SecurityReasonCode,
+    VerificationMethod,
+)
 from app.services import attendance_socket_service as sessions
 from app.services import qr_fallback
-from app.services.attendance_ledger import is_subject_teacher, record_marks
+from app.services.attendance_ledger import is_subject_teacher, mark_id, record_marks
+from app.services.security_audit import (
+    AUDIT_WRITE_TIMEOUT_SECONDS,
+    append_security_event,
+    emit_fallback_security_event,
+    hmac_digest,
+)
 from app.utils.geo import calculate_distance
 from app.utils.school_time import school_today
-from app.utils.qr_token import QR_TOKEN_TTL_SECONDS, create_qr_token, decode_qr_token
+from app.utils.qr_token import (
+    QR_TOKEN_TTL_SECONDS,
+    FutureQRTimestampError,
+    create_qr_token,
+    decode_qr_token,
+)
 
 logger = logging.getLogger(__name__)
 qr_attendance_col = db["qr_attendance"]
+
+
+async def _emit_qr_security_event(
+    *,
+    event_type: SecurityEventType,
+    reason_code: SecurityReasonCode,
+    actor_id: str | None,
+    actor_role: SecurityActorRole,
+    student_id: str | None = None,
+    subject_id: str | None = None,
+    attendance_session_id: str | None = None,
+    nonce_raw: str | None = None,
+    source: str = "qr_service",
+) -> None:
+    """Best-effort security event emission for QR rejections."""
+    try:
+        nonce_hmac = hmac_digest(nonce_raw, purpose="qr_nonce") if nonce_raw else None
+        payload = SecurityEventCreate(
+            event_type=event_type,
+            category=SecurityEventCategory.SECURITY_REJECTION,
+            outcome_status=SecurityEventOutcome.REJECTED,
+            reason_code=reason_code,
+            source=source,
+            actor_type=(
+                SecurityActorType.USER if actor_id else SecurityActorType.ANONYMOUS
+            ),
+            actor_role=actor_role if actor_id else None,
+            actor_id=actor_id,
+            student_id=student_id,
+            subject_id=subject_id,
+            attendance_session_id=attendance_session_id,
+            metadata=SecurityEventMetadata(
+                nonce_hmac=nonce_hmac,
+                verification_method=VerificationMethod.SIGNED_QR,
+            ),
+        )
+        await asyncio.wait_for(
+            append_security_event(db, payload),
+            timeout=AUDIT_WRITE_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        logger.warning(
+            "qr_security_audit_failed event_type=%s reason=%s error=%s",
+            event_type.value,
+            reason_code.value,
+            type(exc).__name__,
+        )
+
+
+class _QRTokenValidationError(HTTPException):
+    """Typed QR token rejection carrying normalized audit classification."""
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        event_type: SecurityEventType,
+        reason_code: SecurityReasonCode,
+    ):
+        super().__init__(status_code=400, detail=detail)
+        self.event_type = event_type
+        self.reason_code = reason_code
 
 
 async def ensure_qr_attendance_indexes():
@@ -36,11 +121,30 @@ async def generate_qr_for_course(course_id, teacher_id, session_id, generation):
         raise HTTPException(400, "Invalid course_id")
     course_id = str(ObjectId(course_id))
     async with sessions._acquire_session_lock(session_id):
-        sessions.require_qr_session(session_id, course_id, teacher_id, generation)
+        try:
+            sessions.require_qr_session(session_id, course_id, teacher_id, generation)
+        except HTTPException:
+            await _emit_qr_security_event(
+                event_type=SecurityEventType.QR_UNAUTHORIZED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_COURSE_FORBIDDEN,
+                actor_id=str(teacher_id),
+                actor_role=SecurityActorRole.TEACHER,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+            )
+            raise
         course = await db.subjects.find_one(
             {"_id": ObjectId(course_id)}, {"professor_ids": 1, "teacher_id": 1}
         )
         if not is_subject_teacher(course, teacher_id):
+            await _emit_qr_security_event(
+                event_type=SecurityEventType.QR_UNAUTHORIZED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_COURSE_FORBIDDEN,
+                actor_id=str(teacher_id),
+                actor_role=SecurityActorRole.TEACHER,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+            )
             raise HTTPException(403, "You do not teach this subject")
         token = create_qr_token(course_id, teacher_id, session_id, generation)
         # JWT expiry is in whole seconds. Do not advertise the rounded-off time.
@@ -54,19 +158,49 @@ def verified_claims(token):
     try:
         claims = decode_qr_token(token)
         age = time.time() - claims["timestamp"] / 1000
-        if not 0 <= age < QR_TOKEN_TTL_SECONDS:
-            raise jwt.ExpiredSignatureError()
+        if age < 0:
+            raise _QRTokenValidationError(
+                "Invalid QR token",
+                event_type=SecurityEventType.QR_INVALID_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_FUTURE_TIMESTAMP,
+            )
+        if age >= QR_TOKEN_TTL_SECONDS:
+            raise _QRTokenValidationError(
+                "QR code expired. Scan the current code.",
+                event_type=SecurityEventType.QR_EXPIRED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_EXPIRED,
+            )
         if not all(
             isinstance(claims[key], str) and claims[key]
             for key in ("course_id", "teacher_id", "session_id", "generation", "nonce")
         ) or not ObjectId.is_valid(claims["course_id"]):
-            raise jwt.InvalidTokenError()
+            raise _QRTokenValidationError(
+                "Invalid QR token",
+                event_type=SecurityEventType.QR_INVALID_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_INVALID_TOKEN,
+            )
         return claims
+    except _QRTokenValidationError:
+        raise
+    except FutureQRTimestampError:
+        raise _QRTokenValidationError(
+            "Invalid QR token",
+            event_type=SecurityEventType.QR_INVALID_ATTEMPT,
+            reason_code=SecurityReasonCode.QR_FUTURE_TIMESTAMP,
+        )
     except jwt.ExpiredSignatureError:
         # 401 is reserved for login failures by the frontend's refresh interceptor.
-        raise HTTPException(400, "QR code expired. Scan the current code.")
+        raise _QRTokenValidationError(
+            "QR code expired. Scan the current code.",
+            event_type=SecurityEventType.QR_EXPIRED_ATTEMPT,
+            reason_code=SecurityReasonCode.QR_EXPIRED,
+        )
     except (jwt.InvalidTokenError, TypeError, ValueError, OverflowError):
-        raise HTTPException(400, "Invalid QR token")
+        raise _QRTokenValidationError(
+            "Invalid QR token",
+            event_type=SecurityEventType.QR_INVALID_ATTEMPT,
+            reason_code=SecurityReasonCode.QR_INVALID_TOKEN,
+        )
 
 
 def scan_audit(session_id, live, course, location):
@@ -101,13 +235,32 @@ async def validate_qr_and_mark(
         raise HTTPException(400, "Invalid student_id")
     student_oid = ObjectId(student_id)
     student_id = str(student_oid)
-    claims = verified_claims(qr_token)
+    try:
+        claims = verified_claims(qr_token)
+    except _QRTokenValidationError as exc:
+        await _emit_qr_security_event(
+            event_type=exc.event_type,
+            reason_code=exc.reason_code,
+            actor_id=student_id,
+            actor_role=SecurityActorRole.STUDENT,
+            student_id=student_id,
+        )
+        raise
     course_oid = ObjectId(claims["course_id"])
     course_id = str(course_oid)
     session_id = claims["session_id"]
     if (expected_course is not None and expected_course != course_id) or (
         expected_session is not None and expected_session != session_id
     ):
+        await _emit_qr_security_event(
+            event_type=SecurityEventType.QR_UNAUTHORIZED_ATTEMPT,
+            reason_code=SecurityReasonCode.QR_COURSE_FORBIDDEN,
+            actor_id=student_id,
+            actor_role=SecurityActorRole.STUDENT,
+            student_id=student_id,
+            subject_id=course_id,
+            attendance_session_id=session_id,
+        )
         raise HTTPException(403, "QR does not match the requested session")
 
     day = school_today().isoformat()
@@ -129,15 +282,45 @@ async def validate_qr_and_mark(
     # Stop/rejoin uses this same lock. Never accept a previous generation even
     # if the teacher reuses the room name before the displayed token expires.
     async with sessions._acquire_session_lock(session_id):
-        live = sessions.require_qr_session(
-            session_id, course_id, claims["teacher_id"], claims["generation"]
-        )
+        try:
+            live = sessions.require_qr_session(
+                session_id, course_id, claims["teacher_id"], claims["generation"]
+            )
+        except HTTPException:
+            await _emit_qr_security_event(
+                event_type=SecurityEventType.QR_UNAUTHORIZED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_COURSE_FORBIDDEN,
+                actor_id=student_id,
+                actor_role=SecurityActorRole.STUDENT,
+                student_id=student_id,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+            )
+            raise
         course = await db.subjects.find_one({"_id": course_oid})
         if not is_subject_teacher(course, claims["teacher_id"]):
+            await _emit_qr_security_event(
+                event_type=SecurityEventType.QR_UNAUTHORIZED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_COURSE_FORBIDDEN,
+                actor_id=student_id,
+                actor_role=SecurityActorRole.STUDENT,
+                student_id=student_id,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+            )
             raise HTTPException(403, "Teacher no longer owns this course")
         if not any(
             s.get("student_id") == student_oid for s in course.get("students") or []
         ):
+            await _emit_qr_security_event(
+                event_type=SecurityEventType.QR_UNAUTHORIZED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_NOT_ENROLLED,
+                actor_id=student_id,
+                actor_role=SecurityActorRole.STUDENT,
+                student_id=student_id,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+            )
             raise HTTPException(400, "Student not enrolled in this subject")
         try:
             await ensure_qr_attendance_indexes()
@@ -146,11 +329,30 @@ async def validate_qr_and_mark(
 
         audit = scan_audit(session_id, live, course, location)
         if time.time() >= claims["exp"]:
+            await _emit_qr_security_event(
+                event_type=SecurityEventType.QR_EXPIRED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_EXPIRED,
+                actor_id=student_id,
+                actor_role=SecurityActorRole.STUDENT,
+                student_id=student_id,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+            )
             raise HTTPException(400, "QR code expired. Scan the current code.")
 
         # One displayed QR is shared by the class. Each student gets one use.
         nonce_key = f"{claims['nonce']}:{student_id}"
         if not await consume_nonce(nonce_key):
+            await _emit_qr_security_event(
+                event_type=SecurityEventType.QR_REPLAYED_ATTEMPT,
+                reason_code=SecurityReasonCode.QR_NONCE_REPLAY,
+                actor_id=student_id,
+                actor_role=SecurityActorRole.STUDENT,
+                student_id=student_id,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+                nonce_raw=nonce_key,
+            )
             raise HTTPException(
                 409, "QR code already used. Check attendance before retrying."
             )
@@ -194,6 +396,24 @@ async def validate_qr_and_mark(
         except Exception:
             await release_nonce(nonce_key)
             raise
+
+        if fallback:
+            await emit_fallback_security_event(
+                db,
+                event_type=SecurityEventType.FALLBACK_ACCEPTED,
+                reason_code=SecurityReasonCode.FALLBACK_ACCEPTED,
+                outcome_status=SecurityEventOutcome.SUCCEEDED,
+                source="qr_service",
+                actor_id=student_id,
+                actor_role=SecurityActorRole.STUDENT,
+                student_id=student_id,
+                subject_id=course_id,
+                attendance_session_id=session_id,
+                attendance_id=mark_id(course_oid, student_oid, day),
+                fallback_method="qr_fallback",
+                verification_method=VerificationMethod.SIGNED_QR,
+                idempotency_key=f"qr_fallback:accepted:{course_id}:{student_id}:{day}",
+            )
 
     # The mark is committed. A notification failure must not suggest that
     # the student needs to retry, or enqueue a second write on socket close.
