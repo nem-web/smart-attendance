@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from bson import ObjectId
 from pymongo import ReturnDocument
 
-from app.services.institution_access import normalize_email
+from app.services.institution_access import email_match_query, normalize_email
 
 
 def hash_invitation_token(token: str) -> str:
@@ -51,19 +51,23 @@ async def create_parent_invitation(
         "used_at": None,
     }
 
-    await db.guardian_invitations.insert_one(document)
+    async def transaction(session):
+        await db.guardian_invitations.insert_one(document, session=session)
+        await db.relationship_audit.insert_one(
+            {
+                "action": "invitation_issued",
+                "actor_id": document["issued_by"],
+                "institution_id": document["institution_id"],
+                "student_id": document["student_id"],
+                "relationship_id": None,
+                "invitation_id": invitation_id,
+                "created_at": now,
+            },
+            session=session,
+        )
 
-    await db.relationship_audit.insert_one(
-        {
-            "action": "invitation_issued",
-            "actor_id": document["issued_by"],
-            "institution_id": document["institution_id"],
-            "student_id": document["student_id"],
-            "relationship_id": None,
-            "invitation_id": invitation_id,
-            "created_at": now,
-        }
-    )
+    async with await db.client.start_session() as session:
+        await session.with_transaction(transaction)
 
     return token
 
@@ -78,9 +82,8 @@ async def consume_registration_invitation(
 ) -> dict | None:
     """Atomically consume a valid invitation during parent registration.
 
-    Writes an audit event without plaintext tokens. When the invitation is
-    scoped to a student and institution, callers can create a pending
-    (unverified) relationship inside the same transaction.
+    Matches `recipient_email` case-insensitively so pre-existing mixed-case
+    invitations continue working during the transition.
     """
     now = datetime.now(timezone.utc)
     update_fields = {"used_at": now}
@@ -90,7 +93,7 @@ async def consume_registration_invitation(
     invitation = await db.guardian_invitations.find_one_and_update(
         {
             "token_hash": hash_invitation_token(token),
-            "recipient_email": normalize_email(email),
+            "recipient_email": email_match_query(email),
             "expires_at": {"$gt": now},
             "used_at": None,
         },

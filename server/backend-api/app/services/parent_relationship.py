@@ -10,6 +10,7 @@ from pymongo.errors import DuplicateKeyError
 
 from app.db.indexes import ensure_parent_relationship_indexes
 from app.services.institution_access import (
+    email_match_query,
     normalize_email,
     require_guardian_staff,
     require_student_institution,
@@ -152,7 +153,7 @@ async def accept_guardian_invitation(
         invitation = await db.guardian_invitations.find_one_and_update(
             {
                 "token_hash": token_hash,
-                "recipient_email": normalize_email(parent["email"]),
+                "recipient_email": email_match_query(parent["email"]),
                 "used_at": None,
                 "expires_at": {"$gt": now},
             },

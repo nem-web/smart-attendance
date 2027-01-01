@@ -40,6 +40,7 @@ from ...schemas.device_binding import (
 )
 from ...core.security import hash_password, verify_password
 from ...services.institution_access import (
+    email_match_query,
     normalize_email,
     require_student_institution,
 )
@@ -127,7 +128,8 @@ async def register(
             created_user_id = ObjectId()
             user_doc["_id"] = created_user_id
             normalized_email = normalize_email(payload.email)
-            email_candidates = list({payload.email, normalized_email})
+            user_doc["email"] = normalized_email
+            user_doc["email_normalized"] = normalized_email
 
             async with await db.client.start_session() as session:
 
@@ -149,7 +151,12 @@ async def register(
                         )
 
                     existing = await db.users.find_one(
-                        {"email": {"$in": email_candidates}},
+                        {
+                            "$or": [
+                                {"email_normalized": normalized_email},
+                                {"email": email_match_query(normalized_email)},
+                            ]
+                        },
                         session=transaction_session,
                     )
 
@@ -303,16 +310,16 @@ async def register(
     if verify_link:
         background_tasks.add_task(
             BrevoEmailService.send_verification_email,
-            payload.email,
+            user_doc["email"],
             payload.name,
             verify_link,
         )
 
-    logger.info(f"User registered successfully: {payload.email}")
+    logger.info(f"User registered successfully: {user_doc['email']}")
 
     return {
         "user_id": str(result.inserted_id),
-        "email": payload.email,
+        "email": user_doc["email"],
         "role": payload.role,
         "name": payload.name,
         "college_name": payload.college_name,
@@ -330,6 +337,10 @@ async def login(request: Request, response: Response, payload: LoginRequest):
     email = payload.email
 
     user = await db.users.find_one({"email": payload.email})
+    if not user:
+        user = await db.users.find_one(
+            {"email_normalized": normalize_email(payload.email)}
+        )
 
     # 1. Find user with this email
     if not user:
@@ -574,6 +585,10 @@ async def forgot_password(
     """
     user = await db.users.find_one({"email": payload.email})
     if not user:
+        user = await db.users.find_one(
+            {"email_normalized": normalize_email(payload.email)}
+        )
+    if not user:
         return ForgotPasswordResponse()
 
     otp = _generate_otp()
@@ -619,6 +634,10 @@ async def verify_otp(
     - 10 attempts per hour per IP
     """
     user = await db.users.find_one({"email": payload.email})
+    if not user:
+        user = await db.users.find_one(
+            {"email_normalized": normalize_email(payload.email)}
+        )
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 
@@ -671,6 +690,10 @@ async def reset_password(
     - 10 attempts per hour per IP
     """
     user = await db.users.find_one({"email": payload.email})
+    if not user:
+        user = await db.users.find_one(
+            {"email_normalized": normalize_email(payload.email)}
+        )
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 
@@ -1014,6 +1037,10 @@ async def send_device_binding_otp(
     """
     user = await db.users.find_one({"email": payload.email})
     if not user:
+        user = await db.users.find_one(
+            {"email_normalized": normalize_email(payload.email)}
+        )
+    if not user:
         return SendDeviceBindingOtpResponse()
 
     otp = _generate_otp()
@@ -1069,6 +1096,10 @@ async def verify_device_binding_otp(
     - 10 attempts per hour per IP
     """
     user = await db.users.find_one({"email": payload.email})
+    if not user:
+        user = await db.users.find_one(
+            {"email_normalized": normalize_email(payload.email)}
+        )
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 

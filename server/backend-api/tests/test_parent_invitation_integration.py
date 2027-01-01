@@ -95,3 +95,46 @@ async def test_invitation_matches_email_case_insensitively(db):
 
     assert not await consume_parent_invitation(db, token, "other@example.com")
     assert await consume_parent_invitation(db, token, "parent@example.com")
+
+
+@pytest.mark.asyncio
+async def test_preexisting_mixed_case_invitation_still_consumes(db):
+    from bson import ObjectId
+
+    token = "legacy-mixed-case-token-1234567890"
+    now = datetime.now(timezone.utc)
+    await db.guardian_invitations.insert_one(
+        {
+            "_id": ObjectId(),
+            "token_hash": hash_invitation_token(token),
+            "recipient_email": "Parent.Legacy@Example.COM",
+            "student_id": None,
+            "institution_id": None,
+            "issued_by": None,
+            "created_at": now,
+            "expires_at": now + timedelta(hours=24),
+            "used_at": None,
+        }
+    )
+
+    assert not await consume_parent_invitation(db, token, "other@example.com")
+    assert await consume_parent_invitation(db, token, "parent.legacy@example.com")
+
+
+@pytest.mark.asyncio
+async def test_create_invitation_rolls_back_when_audit_write_fails(db):
+    from types import SimpleNamespace
+
+    async def fail_audit(*args, **kwargs):
+        raise RuntimeError("Simulated audit failure")
+
+    failing_db = SimpleNamespace(
+        client=db.client,
+        guardian_invitations=db.guardian_invitations,
+        relationship_audit=SimpleNamespace(insert_one=fail_audit),
+    )
+
+    with pytest.raises(RuntimeError, match="Simulated audit failure"):
+        await create_parent_invitation(failing_db, "parent@example.com")
+
+    assert await db.guardian_invitations.count_documents({}) == 0

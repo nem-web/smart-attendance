@@ -182,6 +182,43 @@ async def test_email_case_insensitive_matching(db, guardian_context):
     assert result["parent_id"] == ctx["parent_id"]
 
 
+async def test_preexisting_mixed_case_guardian_invitation_still_accepts(
+    db, guardian_context
+):
+    from datetime import datetime, timedelta, timezone
+    from app.services.parent_relationship import hash_guardian_token
+
+    ctx = guardian_context
+    token = "preexisting-guardian-token-1234567890"
+    now = datetime.now(timezone.utc)
+
+    await db.guardian_invitations.insert_one(
+        {
+            "_id": ObjectId(),
+            "token_hash": hash_guardian_token(token),
+            "student_id": ctx["student_id"],
+            "institution_id": ctx["institution_id"],
+            "recipient_email": ctx["parent_email"].upper(),
+            "issued_by": ctx["staff_id"],
+            "created_at": now,
+            "expires_at": now + timedelta(hours=24),
+            "used_at": None,
+        }
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await accept_guardian_invitation(
+            db, parent_id=ctx["other_parent_id"], token=token
+        )
+    assert exc.value.status_code == 400
+
+    accepted = await accept_guardian_invitation(
+        db, parent_id=ctx["parent_id"], token=token
+    )
+    assert accepted["parent_id"] == ctx["parent_id"]
+    assert accepted["status"] == "pending"
+
+
 async def test_student_transfer(db, guardian_context):
     ctx = guardian_context
 

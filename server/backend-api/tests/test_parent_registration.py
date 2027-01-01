@@ -482,3 +482,58 @@ async def test_unified_invite_registers_parent_with_pending_link(client, db):
         "invitation_consumed_registration",
         "relationship_approved",
     }
+
+
+@pytest.mark.asyncio
+async def test_parent_registration_rejects_case_duplicate_of_legacy_account(client, db):
+    # Pre-existing account with mixed-case email and no email_normalized field
+    await db.users.insert_one(
+        {
+            "name": "Existing User",
+            "email": "Parent.Dup@Example.com",
+            "password_hash": "hashed",
+            "role": "student",
+            "is_verified": True,
+        }
+    )
+
+    token = await create_parent_invitation(db, "parent.dup@example.com")
+    payload = parent_payload("parent.dup@example.com")
+    payload["invitation_token"] = token
+
+    response = await client.post("/auth/register", json=payload)
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == "Unable to complete parent registration"
+
+    assert await db.users.count_documents({}) == 1
+    invitation = await db.guardian_invitations.find_one(
+        {"token_hash": hash_invitation_token(token)}
+    )
+    assert invitation["used_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_parent_mixed_case_registration_and_login(client, db):
+    token = await create_parent_invitation(db, "parent.case@example.com")
+    payload = parent_payload("Parent.Case@Example.COM")
+    payload["invitation_token"] = token
+
+    registered = await client.post("/auth/register", json=payload)
+    assert registered.status_code == 200, registered.text
+    assert registered.json()["email"] == "parent.case@example.com"
+
+    user = await db.users.find_one({"email_normalized": "parent.case@example.com"})
+    assert user is not None
+    assert user["email"] == "parent.case@example.com"
+
+    await client.get(
+        "/auth/verify-email",
+        params={"token": user["verification_token"]},
+    )
+
+    login = await client.post(
+        "/auth/login",
+        json={"email": "Parent.Case@Example.COM", "password": payload["password"]},
+    )
+    assert login.status_code == 200, login.text
+    assert login.json()["role"] == "parent"

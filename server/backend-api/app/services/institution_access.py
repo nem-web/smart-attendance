@@ -1,5 +1,7 @@
 """Trusted institution authorization for guardian relationships."""
 
+import re
+
 from bson import ObjectId
 from fastapi import HTTPException
 
@@ -10,6 +12,14 @@ GUARDIAN_STAFF_ROLES = ("teacher", "admin")
 def normalize_email(email: str) -> str:
     """Normalize emails for case-insensitive matching."""
     return email.strip().lower()
+
+
+def email_match_query(email: str) -> dict:
+    """Build an exact case-insensitive MongoDB query for an email address."""
+    return {
+        "$regex": f"^{re.escape(normalize_email(email))}$",
+        "$options": "i",
+    }
 
 
 async def require_verified_user(db, user_id, role, *, session=None):

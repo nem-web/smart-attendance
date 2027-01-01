@@ -45,6 +45,12 @@ async def create_indexes(db: AsyncIOMotorDatabase):
     try:
         # Users Collection
         await db.users.create_index([("email", ASCENDING)], unique=True)
+        await db.users.create_index(
+            [("email_normalized", ASCENDING)],
+            unique=True,
+            partialFilterExpression={"email_normalized": {"$type": "string"}},
+            name="unique_user_email_normalized",
+        )
         await db.users.create_index([("role", ASCENDING)])
         logger.info("Created indexes for users collection.")
 
@@ -93,6 +99,13 @@ async def ensure_parent_relationship_indexes(
     db: AsyncIOMotorDatabase,
 ):
     """Enforce security invariants for guardian relationships."""
+
+    await db.users.create_index(
+        [("email_normalized", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"email_normalized": {"$type": "string"}},
+        name="unique_user_email_normalized",
+    )
 
     await db.institution_memberships.create_index(
         [("user_id", ASCENDING)],
