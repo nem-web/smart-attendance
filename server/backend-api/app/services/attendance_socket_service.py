@@ -15,8 +15,19 @@ from bson import errors as bson_errors
 from app.core.config import ORIGINS, ML_CONFIDENT_THRESHOLD, ML_UNCERTAIN_THRESHOLD
 from app.db.mongo import db
 from app.services import qr_fallback
+from app.schemas.attendance_security_event import (
+    ConfidenceBucket,
+    SecurityActorRole,
+    SecurityEventOutcome,
+    SecurityEventType,
+    SecurityReasonCode,
+)
 from app.services.attendance_ledger import is_subject_teacher as _is_subject_teacher
 from app.services.attendance_ledger import record_marks
+from app.services.security_audit import (
+    emit_face_liveness_security_event,
+    emit_fallback_security_event,
+)
 from app.utils.jwt_token import decode_jwt
 from app.utils.school_time import school_today
 
@@ -373,7 +384,20 @@ async def handle_open_qr_fallback(sid, data):
         policy = room["fallback"]
         if not policy["enabled"]:
             return {"ok": False, "message": "QR fallback is disabled for this session"}
+        subject_ref = str(room.get("subjectId")) if room.get("subjectId") else None
         if not qr_fallback.open_fallback(policy, data.get("reason"), probed):
+            await emit_fallback_security_event(
+                db,
+                event_type=SecurityEventType.FALLBACK_REJECTED,
+                reason_code=SecurityReasonCode.FALLBACK_REJECTED,
+                outcome_status=SecurityEventOutcome.REJECTED,
+                source="attendance_socket",
+                actor_id=str(auth_user["user_id"]),
+                actor_role=SecurityActorRole.TEACHER,
+                subject_id=subject_ref,
+                attendance_session_id=session_id,
+                fallback_method="qr_fallback",
+            )
             return {
                 "ok": False,
                 "message": (
@@ -382,6 +406,18 @@ async def handle_open_qr_fallback(sid, data):
                 ),
             }
         details = qr_fallback.receipt(room)
+    await emit_fallback_security_event(
+        db,
+        event_type=SecurityEventType.FALLBACK_INITIATED,
+        reason_code=SecurityReasonCode.FALLBACK_INITIATED,
+        outcome_status=SecurityEventOutcome.ATTEMPTED,
+        source="attendance_socket",
+        actor_id=str(auth_user["user_id"]),
+        actor_role=SecurityActorRole.TEACHER,
+        subject_id=subject_ref,
+        attendance_session_id=session_id,
+        fallback_method="qr_fallback",
+    )
     logger.info("QR fallback opened for session %s: %s", session_id, details)
     return {"ok": True, **details}
 
@@ -601,13 +637,42 @@ async def handle_process_frame(sid, data):
                         }
 
             is_live = face.get("is_live")
+            sio_actor_role = (
+                SecurityActorRole(user.get("role"))
+                if user.get("role") in ("teacher", "admin")
+                else SecurityActorRole.TEACHER
+            )
             if is_live is False:
                 status_str = "spoof"
                 student_details = None
+                await emit_face_liveness_security_event(
+                    db,
+                    event_type=SecurityEventType.LIVENESS_VERIFICATION_REJECTED,
+                    reason_code=SecurityReasonCode.LIVENESS_SPOOF_DETECTED,
+                    source="attendance_socket",
+                    actor_id=str(user_id),
+                    actor_role=sio_actor_role,
+                    subject_id=str(subject_id),
+                    attendance_session_id=data.get("session_id"),
+                    liveness_passed=False,
+                )
             elif is_live is None:
                 status_str = "unknown"
                 student_details = None
                 logger.warning(f"Face live check returned None (index {i})")
+            elif status_str == "unknown":
+                await emit_face_liveness_security_event(
+                    db,
+                    event_type=SecurityEventType.FACE_VERIFICATION_REJECTED,
+                    reason_code=SecurityReasonCode.FACE_MISMATCH,
+                    source="attendance_socket",
+                    actor_id=str(user_id),
+                    actor_role=sio_actor_role,
+                    subject_id=str(subject_id),
+                    attendance_session_id=data.get("session_id"),
+                    liveness_passed=True,
+                    confidence_bucket=ConfidenceBucket.UNKNOWN,
+                )
 
             result_item = {
                 "box": {

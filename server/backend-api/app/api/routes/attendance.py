@@ -28,7 +28,14 @@ from app.db.mongo import db
 from app.services.attendance_ledger import record_marks
 from app.services.ml_client import ml_client
 from app.schemas.attendance import AttendanceConfirm
+from app.schemas.attendance_security_event import (
+    ConfidenceBucket,
+    SecurityActorRole,
+    SecurityEventType,
+    SecurityReasonCode,
+)
 from app.services.qr_service import validate_qr_and_mark
+from app.services.security_audit import emit_face_liveness_security_event
 from app.schemas.attendance import QRAttendanceRequest
 from app.core.security import get_current_user
 from app.utils.jwt_token import decode_jwt
@@ -290,13 +297,40 @@ async def websocket_endpoint(
 
                         # Check liveness
                         is_live = face.get("is_live")  # Don't default to True!
+                        ws_actor_role = (
+                            SecurityActorRole(user.get("role"))
+                            if user.get("role") in ("teacher", "admin")
+                            else SecurityActorRole.TEACHER
+                        )
                         if is_live is False:
                             status_str = "spoof"
                             student_details = None
+                            await emit_face_liveness_security_event(
+                                db,
+                                event_type=SecurityEventType.LIVENESS_VERIFICATION_REJECTED,
+                                reason_code=SecurityReasonCode.LIVENESS_SPOOF_DETECTED,
+                                source="attendance_ws",
+                                actor_id=str(user["_id"]),
+                                actor_role=ws_actor_role,
+                                subject_id=str(subject_oid),
+                                liveness_passed=False,
+                            )
                         elif is_live is None:
                             status_str = "unknown"
                             student_details = None
                             logger.warning(f"Face live check returned None (index {i})")
+                        elif status_str == "unknown":
+                            await emit_face_liveness_security_event(
+                                db,
+                                event_type=SecurityEventType.FACE_VERIFICATION_REJECTED,
+                                reason_code=SecurityReasonCode.FACE_MISMATCH,
+                                source="attendance_ws",
+                                actor_id=str(user["_id"]),
+                                actor_role=ws_actor_role,
+                                subject_id=str(subject_oid),
+                                liveness_passed=True,
+                                confidence_bucket=ConfidenceBucket.UNKNOWN,
+                            )
 
                         result_item = {
                             "box": {
@@ -745,10 +779,38 @@ async def mark_attendance(request: Request, response: Response, payload: Dict):
 
         # Check for Liveness (Anti-Spoofing)
         is_live = face.get("is_live", True)
+        mark_actor_id = str(user_id) if user_id else None
+        mark_actor_role = (
+            SecurityActorRole(user_role)
+            if user_role in ("teacher", "admin", "student")
+            else None
+        )
         if not is_live:
             status = "spoof"
             best_match = None
             logger.warning("Spoof detected for face index %d", i)
+            await emit_face_liveness_security_event(
+                db,
+                event_type=SecurityEventType.LIVENESS_VERIFICATION_REJECTED,
+                reason_code=SecurityReasonCode.LIVENESS_SPOOF_DETECTED,
+                source="attendance_mark",
+                actor_id=mark_actor_id,
+                actor_role=mark_actor_role,
+                subject_id=str(subject_id),
+                liveness_passed=False,
+            )
+        elif status == "unknown":
+            await emit_face_liveness_security_event(
+                db,
+                event_type=SecurityEventType.FACE_VERIFICATION_REJECTED,
+                reason_code=SecurityReasonCode.FACE_MISMATCH,
+                source="attendance_mark",
+                actor_id=mark_actor_id,
+                actor_role=mark_actor_role,
+                subject_id=str(subject_id),
+                liveness_passed=True,
+                confidence_bucket=ConfidenceBucket.UNKNOWN,
+            )
 
         logger.debug(
             "Match: %s distance=%.4f is_live=%s",

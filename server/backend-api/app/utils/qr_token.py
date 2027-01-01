@@ -71,6 +71,10 @@ def create_qr_token(
     return token
 
 
+class FutureQRTimestampError(jwt.InvalidTokenError):
+    """Raised when a QR token's iat or timestamp is in the future."""
+
+
 def decode_qr_token(token: str) -> dict:
     """
     Verify signature + expiry and return the payload dict.
@@ -99,5 +103,5 @@ def decode_qr_token(token: str) -> dict:
     )
     now_s = time.time()
     if payload["iat"] > now_s + 5 or payload["timestamp"] > int(now_s * 1000) + 5000:
-        raise jwt.InvalidTokenError("QR token timestamp is in the future")
+        raise FutureQRTimestampError("QR token timestamp is in the future")
     return payload

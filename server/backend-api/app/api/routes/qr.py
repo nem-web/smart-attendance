@@ -7,12 +7,21 @@ from app.api.routes.attendance import verify_qr_device
 from app.core.config import RATE_LIMIT_ATTENDANCE_MARK
 from app.core.limiter import limiter
 from app.core.security import get_current_user
+from app.schemas.attendance_security_event import (
+    SecurityActorRole,
+    SecurityEventType,
+    SecurityReasonCode,
+)
 from app.schemas.qr import (
     QRGenerateResponse,
     QRMarkAttendanceRequest,
     QRMarkAttendanceResponse,
 )
-from app.services.qr_service import generate_qr_for_course, validate_qr_and_mark
+from app.services.qr_service import (
+    _emit_qr_security_event,
+    generate_qr_for_course,
+    validate_qr_and_mark,
+)
 
 qr_router = APIRouter(prefix="/qr", tags=["QR Code"])
 qr_attendance_router = APIRouter(prefix="/attendance", tags=["QR Attendance"])
@@ -44,6 +53,19 @@ async def qr_mark_attendance(
     if current_user["role"] != "student" or (
         body.student_id is not None and body.student_id != student_id
     ):
+        raw_role = current_user.get("role")
+        try:
+            actor_role = SecurityActorRole(raw_role)
+        except ValueError:
+            actor_role = SecurityActorRole.STUDENT
+        await _emit_qr_security_event(
+            event_type=SecurityEventType.QR_UNAUTHORIZED_ATTEMPT,
+            reason_code=SecurityReasonCode.QR_ACTOR_MISMATCH,
+            actor_id=student_id,
+            actor_role=actor_role,
+            student_id=student_id if actor_role == SecurityActorRole.STUDENT else None,
+            source="qr_routes",
+        )
         raise HTTPException(403, "You can only mark attendance for yourself")
 
     await verify_qr_device(current_user, body.webauthn_credential, request)
