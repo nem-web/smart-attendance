@@ -98,7 +98,18 @@ ML_API_KEY = os.getenv("ML_API_KEY")
 RATE_LIMIT_LOGIN = os.getenv("RATE_LIMIT_LOGIN", "10/minute")
 RATE_LIMIT_REGISTER = os.getenv("RATE_LIMIT_REGISTER", "5/minute")
 RATE_LIMIT_ATTENDANCE_MARK = os.getenv("RATE_LIMIT_ATTENDANCE_MARK", "30/minute")
+RATE_LIMIT_VIDEO_PROCESS = os.getenv("RATE_LIMIT_VIDEO_PROCESS", "12/minute")
 RATE_LIMIT_DEFAULT = os.getenv("RATE_LIMIT_DEFAULT", "100/minute")
+
+# Video Attendance Processing Contract Configuration (#645)
+VIDEO_MAX_FRAMES_PER_REQUEST = int(os.getenv("VIDEO_MAX_FRAMES_PER_REQUEST", "5"))
+VIDEO_MAX_FRAME_BYTES = int(os.getenv("VIDEO_MAX_FRAME_BYTES", str(2 * 1024 * 1024)))
+VIDEO_MAX_TOTAL_BYTES = int(os.getenv("VIDEO_MAX_TOTAL_BYTES", str(8 * 1024 * 1024)))
+VIDEO_MAX_DURATION_MS = int(os.getenv("VIDEO_MAX_DURATION_MS", "15000"))
+VIDEO_PROCESSING_TIMEOUT_SECONDS = float(
+    os.getenv("VIDEO_PROCESSING_TIMEOUT_SECONDS", "15.0")
+)
+VIDEO_SESSION_TTL_MINUTES = int(os.getenv("VIDEO_SESSION_TTL_MINUTES", "180"))
 
 # Trusted Proxies for X-Forwarded-For parsing
 # Comma-separated list of IP addresses that are trusted proxies
