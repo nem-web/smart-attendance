@@ -8,7 +8,7 @@ def test_get_face_embedding_length():
     img[:] = 100  # Make it non-zero
     emb = get_face_embedding(img)
     assert isinstance(emb, list)
-    assert len(emb) == 96 * 96
+    assert len(emb) == 512
 
     # Check normalization would be done on non-zero vector
     # flatten() of zeros -> norm is 0 -> div by zero in code?
