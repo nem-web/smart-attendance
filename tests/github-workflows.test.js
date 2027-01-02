@@ -149,6 +149,15 @@ test('PR issue sync skips missing references and continues syncing valid issues'
         },
       },
     },
+    graphql: async () => ({
+      repository: {
+        pullRequest: {
+          closingIssuesReferences: {
+            nodes: [{ number: 42, assignees: { nodes: [{ login: 'contributor' }] } }],
+          },
+        },
+      },
+    }),
   };
   const context = {
     repo: { owner: 'example', repo: 'project' },
@@ -170,4 +179,79 @@ test('PR issue sync skips missing references and continues syncing valid issues'
   assert.match(updatedBodies[0], /Valid issue/);
   assert.deepEqual(appliedLabels, ['bug']);
   assert.deepEqual(appliedAssignees, ['contributor']);
+});
+
+test('PR issue sync closes invalid PRs with a reason and exempts nem-web and Copilot', async () => {
+  const runWith = async ({ author, closingIssues }) => {
+    const comments = [];
+    const closedPullRequests = [];
+    const github = {
+      graphql: async () => ({
+        repository: {
+          pullRequest: {
+            closingIssuesReferences: { nodes: closingIssues },
+          },
+        },
+      }),
+      rest: {
+        pulls: {
+          get: async () => ({ data: { body: '' } }),
+          update: async (params) => closedPullRequests.push(params),
+        },
+        issues: {
+          createComment: async (params) => comments.push(params),
+        },
+      },
+    };
+    const context = {
+      repo: { owner: 'example', repo: 'project' },
+      issue: { number: 10 },
+      payload: {
+        action: 'synchronize',
+        pull_request: { user: { login: author, type: 'User' } },
+      },
+    };
+
+    const run = vm.runInNewContext(
+      `(async () => { ${readWorkflowScript('.github/workflows/pr-issue-sync.yml')} })()`,
+      { github, context, core: { info: () => {}, warning: () => {} } },
+    );
+    return { run, comments, closedPullRequests };
+  };
+
+  const mismatched = await runWith({
+    author: 'contributor',
+    closingIssues: [{ number: 42, assignees: { nodes: [{ login: 'other-user' }] } }],
+  });
+  await mismatched.run;
+  assert.equal(mismatched.closedPullRequests[0].state, 'closed');
+  assert.match(mismatched.comments[0].body, /@contributor is not assigned.*#42 \(@other-user\)/);
+
+  const unlinked = await runWith({ author: 'contributor', closingIssues: [] });
+  await unlinked.run;
+  assert.equal(unlinked.closedPullRequests[0].state, 'closed');
+  assert.match(unlinked.comments[0].body, /does not include a closing reference to an issue/);
+
+  for (const author of ['nem-web', 'copilot-swe-agent[bot]']) {
+    const exempt = await runWith({ author, closingIssues: [] });
+    await exempt.run;
+    assert.deepEqual(exempt.closedPullRequests, []);
+    assert.deepEqual(exempt.comments, []);
+  }
+
+  const lookalike = await runWith({
+    author: 'contributor-copilot',
+    closingIssues: [],
+  });
+  await lookalike.run;
+  assert.equal(lookalike.closedPullRequests[0].state, 'closed');
+  assert.match(lookalike.comments[0].body, /does not include a closing reference to an issue/);
+
+  const assigned = await runWith({
+    author: 'contributor',
+    closingIssues: [{ number: 42, assignees: { nodes: [{ login: 'CONTRIBUTOR' }] } }],
+  });
+  await assigned.run;
+  assert.deepEqual(assigned.closedPullRequests, []);
+  assert.deepEqual(assigned.comments, []);
 });

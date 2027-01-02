@@ -21,10 +21,77 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const pullNumber = context.issue.number;
+            const author = context.payload.pull_request.user;
+            const authorLogin = author?.login?.toLowerCase();
+            const isOwnershipExempt =
+              authorLogin === 'nem-web' || authorLogin === 'copilot-swe-agent[bot]';
+
+            if (!isOwnershipExempt) {
+              const { repository } = await github.graphql(`
+                query($owner: String!, $repo: String!, $number: Int!) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequest(number: $number) {
+                      closingIssuesReferences(first: 100) {
+                        nodes {
+                          number
+                          assignees(first: 100) {
+                            nodes { login }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              `, { owner, repo, number: pullNumber });
+              const closingIssues =
+                repository.pullRequest?.closingIssuesReferences?.nodes || [];
+              let rejectionReason = '';
+
+              if (closingIssues.length === 0) {
+                rejectionReason =
+                  'it does not include a closing reference to an issue (for example, "Closes #123").';
+              } else {
+                const unassignedIssues = closingIssues.filter(issue =>
+                  !(issue.assignees?.nodes || []).some(assignee =>
+                    assignee.login.toLowerCase() === authorLogin
+                  )
+                );
+
+                if (unassignedIssues.length > 0) {
+                  const details = unassignedIssues.map(issue => {
+                    const assignees = (issue.assignees?.nodes || [])
+                      .map(assignee => `@${assignee.login}`)
+                      .join(', ') || 'unassigned';
+                    return `#${issue.number} (${assignees})`;
+                  }).join('; ');
+                  rejectionReason =
+                    `@${author.login} is not assigned to each issue this PR closes: ${details}.`;
+                }
+              }
+
+              if (rejectionReason) {
+                await github.rest.issues.createComment({
+                  owner,
+                  repo,
+                  issue_number: pullNumber,
+                  body:
+                    `@${author.login} This pull request is being closed because ${rejectionReason} ` +
+                    'Please add the correct closing issue and ensure you are assigned to it, then reopen the PR.'
+                });
+                await github.rest.pulls.update({
+                  owner,
+                  repo,
+                  pull_number: pullNumber,
+                  state: 'closed'
+                });
+                core.info(`Closed PR #${pullNumber}: ${rejectionReason}`);
+                return;
+              }
+            }
+
             // Assign the PR opener when the PR has no assignee.
             // Assignment is best effort so an ineligible opener does not
             // prevent the linked issue labels/details from syncing.
-            const author = context.payload.pull_request.user;
             if (
               ['opened', 'edited', 'reopened'].includes(context.payload.action) &&
               author &&
