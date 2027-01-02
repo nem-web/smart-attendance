@@ -186,6 +186,18 @@ async def create_indexes(db: AsyncIOMotorDatabase):
         )
         logger.info("Created indexes for holidays collection.")
 
+        # Video Attendance Sessions Collection (metadata only, TTL cleanup)
+        await db.attendance_sessions.create_index(
+            [("session_id", ASCENDING)], unique=True
+        )
+        await db.attendance_sessions.create_index(
+            [("subject_id", ASCENDING), ("status", ASCENDING)]
+        )
+        await db.attendance_sessions.create_index(
+            [("expires_at", ASCENDING)], expireAfterSeconds=0
+        )
+        logger.info("Created indexes for attendance_sessions collection.")
+
         logger.info("All database indexes created successfully.")
     except Exception as e:
         logger.error(f"Error creating database indexes: {e}")

@@ -95,6 +95,20 @@ class MLServiceError(RuntimeError):
         self.reason = reason
 
 
+class MLTimeoutError(MLServiceError):
+    """Raised when an ML service request exceeds its timeout budget."""
+
+    def __init__(self, message: str = "ML service request timed out"):
+        super().__init__(message, ML_TIMEOUT)
+
+
+class MLUnavailableError(MLServiceError):
+    """Raised when the ML service is unreachable or misconfigured."""
+
+    def __init__(self, message: str = "ML service is unavailable"):
+        super().__init__(message, ML_UNAVAILABLE)
+
+
 READINESS_TIMEOUT_SECONDS = 5.0
 
 
@@ -123,10 +137,9 @@ class MLClient:
     def _ensure_ml_api_key_configured(self) -> None:
         """Fail only when ML functionality is actually invoked."""
         if not self.api_key:
-            raise MLServiceError(
+            raise MLUnavailableError(
                 "ML_API_KEY is not configured. "
-                "Set ML_API_KEY to use ML-powered endpoints.",
-                ML_UNAVAILABLE,
+                "Set ML_API_KEY to use ML-powered endpoints."
             )
 
     async def close(self):
@@ -139,6 +152,7 @@ class MLClient:
         endpoint: str,
         json_data: Optional[Dict] = None,
         retries: int = 0,
+        timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Make HTTP request to ML service with retry logic
@@ -159,12 +173,16 @@ class MLClient:
             if isinstance(corr_id, str) and corr_id:
                 headers["X-Correlation-ID"] = corr_id
 
-            response = await self.client.request(
-                method=method,
-                url=endpoint,
-                json=json_data,
-                headers=headers or None,
-            )
+            request_kwargs: Dict[str, Any] = {
+                "method": method,
+                "url": endpoint,
+                "json": json_data,
+                "headers": headers or None,
+            }
+            if timeout is not None:
+                request_kwargs["timeout"] = timeout
+
+            response = await self.client.request(**request_kwargs)
             response.raise_for_status()
             data = response.json()
             if isinstance(data, dict) and data.get("success") is False:
@@ -181,18 +199,19 @@ class MLClient:
         except httpx.TimeoutException:
             if retries < self.max_retries:
                 return await self._make_request(
-                    method, endpoint, json_data, retries + 1
+                    method, endpoint, json_data, retries + 1, timeout=timeout
                 )
-            bounded_timeout_ms = max(1, min(300000, int(float(self.timeout) * 1000)))
+            effective_timeout = timeout if timeout is not None else self.timeout
+            bounded_timeout_ms = max(
+                1, min(300000, int(float(effective_timeout) * 1000))
+            )
             await _emit_ml_security_event(
                 event_type=SecurityEventType.ML_TIMEOUT,
                 reason_code=SecurityReasonCode.ML_TIMEOUT,
                 endpoint=endpoint,
                 timeout_ms=bounded_timeout_ms,
             )
-            raise MLServiceError(
-                f"ML Service timeout after {self.max_retries} retries", ML_TIMEOUT
-            )
+            raise MLTimeoutError(f"ML Service timeout after {self.max_retries} retries")
 
         except httpx.HTTPStatusError as e:
             status_code = e.response.status_code
@@ -204,31 +223,33 @@ class MLClient:
                     endpoint=endpoint,
                     http_status=status_code,
                 )
-            elif status_code >= 500:
+                raise MLUnavailableError(f"ML Service error: {status_code}")
+            if status_code >= 500:
                 await _emit_ml_security_event(
                     event_type=SecurityEventType.ML_INFERENCE_FAILED,
                     reason_code=SecurityReasonCode.ML_INFERENCE_ERROR,
                     endpoint=endpoint,
                     http_status=status_code,
                 )
-            raise MLServiceError(
-                f"ML Service error: {e.response.status_code} - {e.response.text}",
-                ML_UNAVAILABLE if gateway_down else ML_ERROR,
-            )
+            raise MLServiceError(f"ML Service error: {status_code}", ML_ERROR)
 
         except Exception as e:
             if retries < self.max_retries:
                 return await self._make_request(
-                    method, endpoint, json_data, retries + 1
+                    method, endpoint, json_data, retries + 1, timeout=timeout
                 )
             await _emit_ml_security_event(
                 event_type=SecurityEventType.ML_SERVICE_UNAVAILABLE,
                 reason_code=SecurityReasonCode.ML_UNAVAILABLE,
                 endpoint=endpoint,
             )
+            if isinstance(e, httpx.TransportError):
+                raise MLUnavailableError(
+                    f"ML Service communication error: {type(e).__name__}"
+                )
             raise MLServiceError(
-                f"ML Service communication error: {str(e)}",
-                ML_UNAVAILABLE if isinstance(e, httpx.TransportError) else ML_ERROR,
+                f"ML Service communication error: {type(e).__name__}",
+                ML_ERROR,
             )
 
     async def encode_face(
@@ -265,6 +286,7 @@ class MLClient:
         min_face_area_ratio: float = 0.04,
         num_jitters: int = 3,
         model: str = "hog",
+        timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Detect multiple faces from an image
@@ -288,7 +310,9 @@ class MLClient:
             "model": model,
         }
 
-        return await self._make_request("POST", "/api/ml/detect-faces", request_data)
+        return await self._make_request(
+            "POST", "/api/ml/detect-faces", request_data, timeout=timeout
+        )
 
     async def match_faces(
         self,
@@ -335,6 +359,7 @@ class MLClient:
         candidate_embeddings: List[Dict[str, Any]],
         confident_threshold: float = 0.50,
         uncertain_threshold: float = 0.60,
+        timeout: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Match multiple detected faces against candidate embeddings
@@ -370,7 +395,9 @@ class MLClient:
             "uncertain_threshold": uncertain_threshold,
         }
 
-        return await self._make_request("POST", "/api/ml/batch-match", request_data)
+        return await self._make_request(
+            "POST", "/api/ml/batch-match", request_data, timeout=timeout
+        )
 
     async def readiness_failure(self) -> Optional[str]:
         """Return why faces cannot be processed now, or None if the service is ready.

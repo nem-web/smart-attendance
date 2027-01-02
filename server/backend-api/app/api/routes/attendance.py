@@ -50,6 +50,7 @@ from webauthn.helpers import parse_authentication_credential_json
 
 # Import rate limiter
 from app.core.limiter import limiter, get_teacher_rate_limit_key
+from app.api.routes.video_attendance import router as video_attendance_router
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
@@ -1016,3 +1017,6 @@ async def process_video_session_attendance(
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+
+
+router.include_router(video_attendance_router)
