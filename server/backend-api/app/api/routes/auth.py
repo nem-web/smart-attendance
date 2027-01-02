@@ -39,7 +39,13 @@ from ...schemas.device_binding import (
     VerifyDeviceBindingOtpResponse,
 )
 from ...core.security import hash_password, verify_password
-from ...services.parent_invitation import consume_parent_invitation
+from ...services.institution_access import (
+    email_match_query,
+    normalize_email,
+    require_student_institution,
+)
+from ...services.parent_invitation import consume_registration_invitation
+from ...services.parent_relationship import write_relationship_audit
 
 # from ...core.email import send_verification_email
 from ...core.email import BrevoEmailService
@@ -119,18 +125,24 @@ async def register(
         if payload.role == "parent":
             # Parent accounts must complete email verification.
             user_doc["is_verified"] = False
+            created_user_id = ObjectId()
+            user_doc["_id"] = created_user_id
+            normalized_email = normalize_email(payload.email)
+            user_doc["email"] = normalized_email
+            user_doc["email_normalized"] = normalized_email
 
             async with await db.client.start_session() as session:
 
                 async def register_parent(transaction_session):
-                    accepted = await consume_parent_invitation(
+                    invitation = await consume_registration_invitation(
                         db,
                         payload.invitation_token,
                         payload.email,
+                        user_id=created_user_id,
                         session=transaction_session,
                     )
 
-                    if not accepted:
+                    if not invitation:
                         raise HTTPException(
                             status_code=400,
                             detail=(
@@ -139,7 +151,12 @@ async def register(
                         )
 
                     existing = await db.users.find_one(
-                        {"email": payload.email},
+                        {
+                            "$or": [
+                                {"email_normalized": normalized_email},
+                                {"email": email_match_query(normalized_email)},
+                            ]
+                        },
                         session=transaction_session,
                     )
 
@@ -149,9 +166,63 @@ async def register(
                             detail="Unable to complete parent registration",
                         )
 
-                    return await db.users.insert_one(
+                    insert_result = await db.users.insert_one(
                         user_doc, session=transaction_session
                     )
+
+                    student_id = invitation.get("student_id")
+                    institution_id = invitation.get("institution_id")
+                    relationship_id = None
+
+                    if student_id is not None and institution_id is not None:
+                        try:
+                            student = await require_student_institution(
+                                db,
+                                student_id,
+                                institution_id,
+                                session=transaction_session,
+                            )
+                        except HTTPException as exc:
+                            raise HTTPException(
+                                status_code=400,
+                                detail=(
+                                    "Invalid, expired, or already-used "
+                                    "parent invitation"
+                                ),
+                            ) from exc
+
+                        relationship_id = ObjectId()
+                        now = invitation["used_at"]
+                        await db.parent_relationships.insert_one(
+                            {
+                                "_id": relationship_id,
+                                "parent_id": created_user_id,
+                                "student_id": student["_id"],
+                                "institution_id": institution_id,
+                                "invitation_id": invitation["_id"],
+                                "issued_by": invitation.get("issued_by"),
+                                "status": "pending",
+                                "created_at": now,
+                                "verified_at": None,
+                                "verified_by": None,
+                                "revoked_at": None,
+                                "revoked_by": None,
+                            },
+                            session=transaction_session,
+                        )
+
+                    await write_relationship_audit(
+                        db,
+                        action="invitation_consumed_registration",
+                        actor_id=created_user_id,
+                        institution_id=institution_id,
+                        student_id=student_id,
+                        relationship_id=relationship_id,
+                        invitation_id=invitation["_id"],
+                        session=transaction_session,
+                    )
+
+                    return insert_result
 
                 result = await session.with_transaction(register_parent)
         else:
@@ -239,20 +310,28 @@ async def register(
     if verify_link:
         background_tasks.add_task(
             BrevoEmailService.send_verification_email,
-            payload.email,
+            user_doc["email"],
             payload.name,
             verify_link,
         )
 
-    logger.info(f"User registered successfully: {payload.email}")
+    logger.info(f"User registered successfully: {user_doc['email']}")
 
     return {
         "user_id": str(result.inserted_id),
-        "email": payload.email,
+        "email": user_doc["email"],
         "role": payload.role,
         "name": payload.name,
         "college_name": payload.college_name,
     }
+
+
+async def _find_user_by_email(email: str):
+    """Look up a user by exact email, falling back to normalized email."""
+    user = await db.users.find_one({"email": email})
+    if not user:
+        user = await db.users.find_one({"email_normalized": normalize_email(email)})
+    return user
 
 
 @router.post("/login", response_model=UserResponse)
@@ -265,7 +344,7 @@ async def login(request: Request, response: Response, payload: LoginRequest):
     logger.info(f"Login request received for email: {payload.email}")
     email = payload.email
 
-    user = await db.users.find_one({"email": payload.email})
+    user = await _find_user_by_email(payload.email)
 
     # 1. Find user with this email
     if not user:
@@ -508,7 +587,7 @@ async def forgot_password(
     - 5 OTP requests per minute per IP
     - 10 OTP requests per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
+    user = await _find_user_by_email(payload.email)
     if not user:
         return ForgotPasswordResponse()
 
@@ -554,7 +633,7 @@ async def verify_otp(
     - 3 attempts per minute per IP
     - 10 attempts per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
+    user = await _find_user_by_email(payload.email)
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 
@@ -606,7 +685,7 @@ async def reset_password(
     - 3 attempts per minute per IP
     - 10 attempts per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
+    user = await _find_user_by_email(payload.email)
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 
@@ -761,7 +840,7 @@ async def resend_verification_email(
         "message": "If an eligible account exists, a verification email will be sent."
     }
 
-    user = await db.users.find_one({"email": email})
+    user = await _find_user_by_email(email)
 
     # Do not reveal whether the account exists or is already verified.
     if not user or user.get("is_verified", False):
@@ -788,7 +867,7 @@ async def resend_verification_email(
     background_tasks.add_task(
         _send_resend_verification_email,
         user,
-        email,
+        user.get("email", email),
         verification_token,
         verify_link,
     )
@@ -837,7 +916,7 @@ async def google_callback(request: Request):
             status_code=400, detail="Unable to read email from Google account"
         )
 
-    user = await db.users.find_one({"email": email})
+    user = await _find_user_by_email(email)
     if not user:
         raise HTTPException(
             status_code=400,
@@ -948,7 +1027,7 @@ async def send_device_binding_otp(
     via email. Returns the same message whether the email exists or not to
     avoid email enumeration.
     """
-    user = await db.users.find_one({"email": payload.email})
+    user = await _find_user_by_email(payload.email)
     if not user:
         return SendDeviceBindingOtpResponse()
 
@@ -1004,7 +1083,7 @@ async def verify_device_binding_otp(
     - 3 attempts per minute per IP
     - 10 attempts per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
+    user = await _find_user_by_email(payload.email)
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 

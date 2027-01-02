@@ -52,6 +52,17 @@ async def test_provision_guardian_manager(db):
     assert GUARDIAN_MANAGE_PERMISSION in membership["permissions"]
 
 
+async def test_provision_admin_guardian_manager(db):
+    user_id = await create_account(db, "admin")
+
+    await provision_member(db, user_id, ObjectId(), True)
+
+    membership = await db.institution_memberships.find_one({"user_id": user_id})
+
+    assert membership is not None
+    assert GUARDIAN_MANAGE_PERMISSION in membership["permissions"]
+
+
 async def test_student_cannot_manage_guardians(db):
     user_id = await create_account(db, "student")
 

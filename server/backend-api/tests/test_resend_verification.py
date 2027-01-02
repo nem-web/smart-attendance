@@ -416,3 +416,39 @@ def test_resend_without_base_url_keeps_the_old_token(client, mock_deps, monkeypa
     assert response.status_code == 200
     mock_db.users.update_one.assert_not_called()
     mock_brevo.send_verification_email.assert_not_called()
+
+
+def test_resend_verification_falls_back_to_normalized_email(client, mock_deps):
+    """Mixed-case resend requests match parent accounts stored in lowercase."""
+    mock_db, mock_brevo = mock_deps
+    parent_user = {
+        "_id": "parent123",
+        "email": "parent@example.com",
+        "email_normalized": "parent@example.com",
+        "name": "Test Parent",
+        "is_verified": False,
+        "verification_token": "old-token",
+        "verification_expiry": datetime.now(timezone.utc) + timedelta(hours=1),
+    }
+
+    async def fake_find_one(query):
+        if query == {"email_normalized": "parent@example.com"}:
+            return parent_user
+        return None
+
+    mock_db.users.find_one = AsyncMock(side_effect=fake_find_one)
+    mock_db.users.update_one = AsyncMock()
+    mock_brevo.send_verification_email = AsyncMock()
+
+    response = client.post(
+        "/auth/resend-verification",
+        params={"email": "Parent@Example.COM"},
+    )
+
+    assert response.status_code == 200
+    mock_db.users.update_one.assert_called_once()
+    mock_brevo.send_verification_email.assert_awaited_once()
+    assert (
+        mock_brevo.send_verification_email.call_args.kwargs["to_email"]
+        == "parent@example.com"
+    )

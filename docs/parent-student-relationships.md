@@ -1,4 +1,4 @@
-﻿# Secure Parentâ€“Student Relationships
+# Secure Parentâ€“Student Relationships
 
 ## Overview
 
@@ -42,12 +42,14 @@ Self-reported college names are not used as authorization boundaries.
 
 Guardian management requires:
 
-- A verified teacher account.
+- A verified teacher or admin account.
 - An active institution membership.
 - The `guardian_relationships:manage` permission.
 - An existing student belonging to the relevant institution.
 
-Parents must have verified accounts and may only accept invitations issued to their registered email addresses.
+Parents must have verified accounts and may only accept invitations issued to their registered email addresses (matched case-insensitively with `strip().lower()`).
+
+Both new-parent account registration (`POST /api/auth/register` with `role="parent"` and `invitation_token`) and existing-parent linking (`POST /api/parent-relationships/accept`) use the single unified `guardian_invitations` collection. Registering with a student-scoped invitation still forces `is_verified = False` and creates only a `pending` relationship (zero student data access until email verification and staff approval). The legacy `scripts/create_parent_invitation.py` CLI is deprecated and delegates to the unified store.
 
 ## 3. Database Collections
 
@@ -112,11 +114,16 @@ A unique compound index on `parent_id` and `student_id` prevents duplicate relat
 Records relationship lifecycle events:
 
 - `invitation_issued`
+- `invitation_consumed_registration`
 - `invitation_accepted`
 - `relationship_approved`
 - `relationship_revoked`
 
-Audit records preserve actor, institution, student, invitation, relationship and timestamp information where applicable.
+Audit records preserve actor, institution, student, invitation, relationship and timestamp information where applicable. Plaintext invitation tokens are never persisted in invitations or audit logs.
+
+Indexes (including `guardian_invitation_unused_ttl` partial TTL index removing expired unused invitations while retaining consumed ones for audit provenance, and `relationship_audit_invitation`) are initialized at application startup in `app/main.py`.
+
+All `/api/parent-relationships/*` routes enforce route-level SlowAPI rate limits (`RATE_LIMIT_PARENT_INVITE_CREATE`, `RATE_LIMIT_PARENT_INVITE_ACCEPT`, `RATE_LIMIT_PARENT_RELATIONSHIPS`).
 
 ## 4. API Contract
 
@@ -221,13 +228,13 @@ MongoDB transactions require a replica set or another deployment supporting tran
 
 ## 6. Institution Provisioning
 
-From `server/backend-api`, a trusted operator can provision an existing verified student or teacher account:
+From `server/backend-api`, a trusted operator can provision an existing verified student, teacher, or admin account:
 
 ```bash
 python -m scripts.provision_institution_member USER_ID INSTITUTION_ID
 ```
 
-To authorize an existing verified teacher to manage guardian relationships:
+To authorize an existing verified teacher or admin to manage guardian relationships:
 
 ```bash
 python -m scripts.provision_institution_member USER_ID INSTITUTION_ID --guardian-manager
@@ -258,6 +265,8 @@ relationship = await require_verified_relationship(
 This helper checks the verified parent account, verified relationship and current student institution membership.
 
 Relationship discovery or possession of a student identifier alone must not authorize access to student records.
+
+> **ID mapping note for #652:** `parent_relationships.student_id` stores **`db.students._id`**, while canonical daily attendance (`server/backend-api/ATTENDANCE.md`, `attendance.student_id`, and subject rosters) stores **`db.users._id`**. After calling `require_verified_relationship()`, look up the student document and resolve `student["userId"]` before querying attendance records.
 
 Parent dashboard aggregation, attendance report delivery and messaging are outside the scope of issue #651.
 

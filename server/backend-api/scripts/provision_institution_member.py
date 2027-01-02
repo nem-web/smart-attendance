@@ -11,6 +11,7 @@ from app.db.indexes import ensure_parent_relationship_indexes
 from app.db.mongo import client, db
 from app.services.institution_access import (
     GUARDIAN_MANAGE_PERMISSION,
+    GUARDIAN_STAFF_ROLES,
 )
 
 
@@ -36,14 +37,16 @@ async def provision_member(
     if not user:
         raise ValueError("User does not exist")
 
-    if user.get("role") not in ("student", "teacher"):
-        raise ValueError("Only students and teachers can be provisioned")
+    if user.get("role") not in ("student", *GUARDIAN_STAFF_ROLES):
+        raise ValueError("Only students, teachers, and admins can be provisioned")
 
     if user.get("is_verified") is not True:
         raise ValueError("User account must be verified")
 
-    if grant_guardian_access and user["role"] != "teacher":
-        raise ValueError("Guardian management is restricted to authorized teachers")
+    if grant_guardian_access and user["role"] not in GUARDIAN_STAFF_ROLES:
+        raise ValueError(
+            "Guardian management is restricted to authorized teachers and admins"
+        )
 
     permissions = []
 
@@ -78,7 +81,7 @@ async def main():
     parser.add_argument(
         "--guardian-manager",
         action="store_true",
-        help="Grant guardian-management permission to a teacher",
+        help="Grant guardian-management permission to a teacher or admin",
     )
 
     args = parser.parse_args()

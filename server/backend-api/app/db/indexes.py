@@ -147,6 +147,12 @@ async def create_indexes(db: AsyncIOMotorDatabase):
     try:
         # Users Collection
         await db.users.create_index([("email", ASCENDING)], unique=True)
+        await db.users.create_index(
+            [("email_normalized", ASCENDING)],
+            unique=True,
+            partialFilterExpression={"email_normalized": {"$type": "string"}},
+            name="unique_user_email_normalized",
+        )
         await db.users.create_index([("role", ASCENDING)])
         logger.info("Created indexes for users collection.")
 
@@ -196,6 +202,13 @@ async def ensure_parent_relationship_indexes(
 ):
     """Enforce security invariants for guardian relationships."""
 
+    await db.users.create_index(
+        [("email_normalized", ASCENDING)],
+        unique=True,
+        partialFilterExpression={"email_normalized": {"$type": "string"}},
+        name="unique_user_email_normalized",
+    )
+
     await db.institution_memberships.create_index(
         [("user_id", ASCENDING)],
         unique=True,
@@ -219,6 +232,13 @@ async def ensure_parent_relationship_indexes(
             ("recipient_email", ASCENDING),
         ],
         name="guardian_invitation_recipient",
+    )
+
+    await db.guardian_invitations.create_index(
+        [("expires_at", ASCENDING)],
+        expireAfterSeconds=0,
+        partialFilterExpression={"used_at": {"$type": "null"}},
+        name="guardian_invitation_unused_ttl",
     )
 
     await db.parent_relationships.create_index(
@@ -250,6 +270,14 @@ async def ensure_parent_relationship_indexes(
             ("created_at", ASCENDING),
         ],
         name="relationship_audit_history",
+    )
+
+    await db.relationship_audit.create_index(
+        [
+            ("invitation_id", ASCENDING),
+            ("created_at", ASCENDING),
+        ],
+        name="relationship_audit_invitation",
     )
 
     logger.info("Created indexes for parent relationships.")

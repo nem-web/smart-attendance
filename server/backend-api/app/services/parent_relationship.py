@@ -1,6 +1,5 @@
 """Secure parent-student relationship management."""
 
-import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
@@ -11,15 +10,18 @@ from pymongo.errors import DuplicateKeyError
 
 from app.db.indexes import ensure_parent_relationship_indexes
 from app.services.institution_access import (
+    email_match_query,
+    normalize_email,
     require_guardian_staff,
     require_student_institution,
     require_verified_user,
 )
+from app.services.parent_invitation import hash_invitation_token
 
 
 def hash_guardian_token(token: str) -> str:
     """Store only the hash of an invitation token."""
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    return hash_invitation_token(token)
 
 
 async def write_relationship_audit(
@@ -97,7 +99,7 @@ async def issue_guardian_invitation(
                 "token_hash": token_hash,
                 "student_id": student["_id"],
                 "institution_id": institution_id,
-                "recipient_email": recipient_email.strip(),
+                "recipient_email": normalize_email(recipient_email),
                 "issued_by": ObjectId(staff_id),
                 "created_at": now,
                 "expires_at": expires_at,
@@ -151,7 +153,7 @@ async def accept_guardian_invitation(
         invitation = await db.guardian_invitations.find_one_and_update(
             {
                 "token_hash": token_hash,
-                "recipient_email": parent["email"].strip(),
+                "recipient_email": email_match_query(parent["email"]),
                 "used_at": None,
                 "expires_at": {"$gt": now},
             },
@@ -165,7 +167,10 @@ async def accept_guardian_invitation(
             session=session,
         )
 
-        if not invitation:
+        if not invitation or (
+            invitation.get("student_id") is None
+            or invitation.get("institution_id") is None
+        ):
             raise HTTPException(
                 status_code=400,
                 detail="Invalid or expired invitation",
