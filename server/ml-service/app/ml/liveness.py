@@ -36,7 +36,7 @@ def is_live(face_crop: np.ndarray) -> bool:
        out low-quality spoofs or flat masks.
 
     Args:
-        face_crop (np.ndarray): The cropped face image in BGR format (OpenCV default).
+        face_crop (np.ndarray): The cropped face image in RGB format.
 
     Returns:
         bool: True if the face passes checks or checks are disabled/fail-open.
@@ -48,11 +48,8 @@ def is_live(face_crop: np.ndarray) -> bool:
     if face_crop is None or face_crop.size == 0:
         return False
 
-    # Ensure image is in RGB for MediaPipe
-    rgb = cv2.cvtColor(face_crop, cv2.COLOR_BGR2RGB)
-
     # --- Quality Checks ---
-    gray = cv2.cvtColor(face_crop, cv2.COLOR_BGR2GRAY)
+    gray = cv2.cvtColor(face_crop, cv2.COLOR_RGB2GRAY)
     variance = cv2.Laplacian(gray, cv2.CV_64F).var()
 
     # Range check on Variance:
@@ -94,7 +91,7 @@ def is_live(face_crop: np.ndarray) -> bool:
             refine_landmarks=True,
             min_detection_confidence=0.5,
         ) as face_mesh:
-            results = face_mesh.process(rgb)
+            results = face_mesh.process(face_crop)
 
             # If no landmarks detected, likely a spoof or bad crop
             if not results.multi_face_landmarks:

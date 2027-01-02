@@ -53,6 +53,37 @@ def mock_encoder(monkeypatch):
     return mock
 
 
+def test_liveness_preserves_rgb_crop(
+    mock_face_mesh, mock_detector, mock_encoder, monkeypatch
+):
+    """Check both liveness inputs after decoding a lossless color image."""
+    monkeypatch.setattr(settings, "ML_LIVENESS_CHECK", True)
+    monkeypatch.setattr("app.ml.liveness.ML_LIVENESS_CHECK", True)
+    mock_face_mesh.process.return_value.multi_face_landmarks = [True]
+
+    # Distinct red and blue expose channel swaps. Stripes pass the quality checks.
+    rgb = np.full((64, 64, 3), (200, 80, 30), dtype=np.uint8)
+    rgb[:, ::2] = (212, 92, 42)
+    ok, png = cv2.imencode(".png", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+    assert ok
+    top, right, bottom, left = mock_detector.return_value[0]
+    crop = rgb[top:bottom, left:right]
+
+    with patch.object(cv2, "Laplacian", wraps=cv2.Laplacian) as laplacian:
+        response = client.post(
+            "/api/ml/detect-faces",
+            json={"image_base64": base64.b64encode(png).decode("ascii")},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["faces"][0]["is_live"] is True
+    mock_face_mesh.process.assert_called_once()
+    np.testing.assert_array_equal(mock_face_mesh.process.call_args.args[0], crop)
+    np.testing.assert_array_equal(
+        laplacian.call_args.args[0], cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+    )
+
+
 def test_liveness_high_quality_acceptance(mock_face_mesh, mock_detector, mock_encoder):
     """
     Scenario: High quality image (High Variance)
