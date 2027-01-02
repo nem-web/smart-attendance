@@ -239,6 +239,14 @@ test('PR issue sync closes invalid PRs with a reason and exempts nem-web and Cop
     assert.deepEqual(exempt.comments, []);
   }
 
+  const lookalike = await runWith({
+    author: 'contributor-copilot',
+    closingIssues: [],
+  });
+  await lookalike.run;
+  assert.equal(lookalike.closedPullRequests[0].state, 'closed');
+  assert.match(lookalike.comments[0].body, /does not include a closing reference to an issue/);
+
   const assigned = await runWith({
     author: 'contributor',
     closingIssues: [{ number: 42, assignees: { nodes: [{ login: 'CONTRIBUTOR' }] } }],

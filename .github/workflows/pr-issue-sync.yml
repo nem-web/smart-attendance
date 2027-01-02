@@ -24,7 +24,7 @@ jobs:
             const author = context.payload.pull_request.user;
             const authorLogin = author?.login?.toLowerCase();
             const isOwnershipExempt =
-              authorLogin === 'nem-web' || authorLogin?.includes('copilot');
+              authorLogin === 'nem-web' || authorLogin === 'copilot-swe-agent[bot]';
 
             if (!isOwnershipExempt) {
               const { repository } = await github.graphql(`
