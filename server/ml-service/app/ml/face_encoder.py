@@ -36,10 +36,13 @@ class FaceEncoder:
 
         if self._backend is not None and self._backend[0] == "insightface":
             faces = self._backend[1].get(image)
-            if faces:
-                vec = np.asarray(faces[0].embedding, dtype=np.float32)
-                norm = float(np.linalg.norm(vec))
-                return vec / norm if norm > 0 else vec
+            if not faces:
+                raise ValueError(
+                    "Learned face encoder failed to detect a face in the crop"
+                )
+            vec = np.asarray(faces[0].embedding, dtype=np.float32)
+            norm = float(np.linalg.norm(vec))
+            return vec / norm if norm > 0 else vec
 
         if image.ndim == 2:
             gray = image
