@@ -326,6 +326,14 @@ async def register(
     }
 
 
+async def _find_user_by_email(email: str):
+    """Look up a user by exact email, falling back to normalized email."""
+    user = await db.users.find_one({"email": email})
+    if not user:
+        user = await db.users.find_one({"email_normalized": normalize_email(email)})
+    return user
+
+
 @router.post("/login", response_model=UserResponse)
 @limiter.limit(
     RATE_LIMIT_LOGIN,
@@ -336,11 +344,7 @@ async def login(request: Request, response: Response, payload: LoginRequest):
     logger.info(f"Login request received for email: {payload.email}")
     email = payload.email
 
-    user = await db.users.find_one({"email": payload.email})
-    if not user:
-        user = await db.users.find_one(
-            {"email_normalized": normalize_email(payload.email)}
-        )
+    user = await _find_user_by_email(payload.email)
 
     # 1. Find user with this email
     if not user:
@@ -583,11 +587,7 @@ async def forgot_password(
     - 5 OTP requests per minute per IP
     - 10 OTP requests per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
-    if not user:
-        user = await db.users.find_one(
-            {"email_normalized": normalize_email(payload.email)}
-        )
+    user = await _find_user_by_email(payload.email)
     if not user:
         return ForgotPasswordResponse()
 
@@ -633,11 +633,7 @@ async def verify_otp(
     - 3 attempts per minute per IP
     - 10 attempts per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
-    if not user:
-        user = await db.users.find_one(
-            {"email_normalized": normalize_email(payload.email)}
-        )
+    user = await _find_user_by_email(payload.email)
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 
@@ -689,11 +685,7 @@ async def reset_password(
     - 3 attempts per minute per IP
     - 10 attempts per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
-    if not user:
-        user = await db.users.find_one(
-            {"email_normalized": normalize_email(payload.email)}
-        )
+    user = await _find_user_by_email(payload.email)
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 
@@ -848,7 +840,7 @@ async def resend_verification_email(
         "message": "If an eligible account exists, a verification email will be sent."
     }
 
-    user = await db.users.find_one({"email": email})
+    user = await _find_user_by_email(email)
 
     # Do not reveal whether the account exists or is already verified.
     if not user or user.get("is_verified", False):
@@ -875,7 +867,7 @@ async def resend_verification_email(
     background_tasks.add_task(
         _send_resend_verification_email,
         user,
-        email,
+        user.get("email", email),
         verification_token,
         verify_link,
     )
@@ -924,7 +916,7 @@ async def google_callback(request: Request):
             status_code=400, detail="Unable to read email from Google account"
         )
 
-    user = await db.users.find_one({"email": email})
+    user = await _find_user_by_email(email)
     if not user:
         raise HTTPException(
             status_code=400,
@@ -1035,11 +1027,7 @@ async def send_device_binding_otp(
     via email. Returns the same message whether the email exists or not to
     avoid email enumeration.
     """
-    user = await db.users.find_one({"email": payload.email})
-    if not user:
-        user = await db.users.find_one(
-            {"email_normalized": normalize_email(payload.email)}
-        )
+    user = await _find_user_by_email(payload.email)
     if not user:
         return SendDeviceBindingOtpResponse()
 
@@ -1095,11 +1083,7 @@ async def verify_device_binding_otp(
     - 3 attempts per minute per IP
     - 10 attempts per hour per IP
     """
-    user = await db.users.find_one({"email": payload.email})
-    if not user:
-        user = await db.users.find_one(
-            {"email_normalized": normalize_email(payload.email)}
-        )
+    user = await _find_user_by_email(payload.email)
     if not user:
         raise HTTPException(status_code=400, detail=GENERIC_OTP_ERROR)
 
