@@ -41,6 +41,8 @@ jobs:
             const action = context.payload.action;
             const issue = context.payload.issue;
             const login = context.payload.assignee?.login;
+            const assignmentLimit =
+              login?.toLowerCase() === 'poonam-biradar' ? 2 : 1;
 
             const hasOnHoldLabel = (item) =>
               (item.labels || []).some(label =>
@@ -150,7 +152,7 @@ jobs:
               }
             }
 
-            if (previousPending.length === 0) {
+            if (previousPending.length < assignmentLimit) {
               core.info(`Assignment allowed for @${login}.`);
               return;
             }
@@ -202,7 +204,7 @@ jobs:
               body:
                 `Hi @${login}! 👋\n\n` +
                 'Your assignment to this issue has been automatically removed ' +
-                'because you already have previous assigned issues without an open PR.\n\n' +
+                `because you already have ${assignmentLimit} assigned issue(s) without an open PR.\n\n` +
                 '**Your pending assignments:**\n' +
                 `${previousIssuesText}\n\n` +
                 '**What to do next:**\n' +

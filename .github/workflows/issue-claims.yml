@@ -77,6 +77,8 @@ jobs:
               repo,
               issue_number
             });
+            const assignmentLimit =
+              login.toLowerCase() === 'poonam-biradar' ? 2 : 1;
 
             if (issue.state !== 'open') {
               core.info('Issue is closed; skipping assignment.');
@@ -101,8 +103,8 @@ jobs:
               return;
             }
 
-            // An assignee may claim another issue only when every previous
-            // open assignment has an open PR authored by that contributor.
+            // Contributors may have up to their assignment limit without an
+            // open PR authored by them.
             async function hasOpenPR(number) {
               const result = await github.graphql(`
                 query($owner: String!, $repo: String!, $number: Int!) {
@@ -162,10 +164,11 @@ jobs:
               }
             }
 
-            if (pending.length > 0) {
+            if (pending.length >= assignmentLimit) {
               await reply(
                 `you already have open assignments without an open PR: ${pending.map(n => '#' + n).join(', ')}. ` +
-                'Please open a PR for the existing assignment before claiming another issue.'
+                `Your limit is ${assignmentLimit} assigned issue(s) without an open PR; ` +
+                'please open a PR for an existing assignment before claiming another issue.'
               );
               return;
             }
