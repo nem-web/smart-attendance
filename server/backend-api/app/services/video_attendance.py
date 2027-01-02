@@ -246,6 +246,7 @@ def _decode_and_sanitize_frames(
     for idx, frame in enumerate(frames):
         frame_idx = frame.frame_index if frame.frame_index is not None else idx
         raw_input = frame.image_base64.strip()
+        declared_mime: Optional[str] = None
 
         data_match = _DATA_URL_RE.match(raw_input)
         if data_match:
@@ -300,6 +301,11 @@ def _decode_and_sanitize_frames(
                 status_code=400,
                 detail="Unsupported image format; only JPEG and PNG are allowed",
             )
+        if declared_mime is not None and declared_mime != detected_mime:
+            raise HTTPException(
+                status_code=400,
+                detail="Declared image MIME type does not match frame payload",
+            )
 
         img_props = file_validator.validate_image_properties(raw_bytes)
         if not img_props.get("valid"):
@@ -311,10 +317,58 @@ def _decode_and_sanitize_frames(
         try:
             with Image.open(BytesIO(raw_bytes)) as img:
                 img.verify()
+
+            with Image.open(BytesIO(raw_bytes)) as img:
+                img.load()
+                if detected_mime == "image/jpeg":
+                    if img.mode in ("RGB", "L"):
+                        clean_image = Image.new(img.mode, img.size)
+                        clean_image.paste(img, (0, 0))
+                    else:
+                        converted = img.convert("RGB")
+                        try:
+                            clean_image = Image.new("RGB", converted.size)
+                            clean_image.paste(converted, (0, 0))
+                        finally:
+                            converted.close()
+                else:
+                    if img.mode in ("RGBA", "LA", "RGB", "L"):
+                        clean_image = Image.new(img.mode, img.size)
+                        clean_image.paste(img, (0, 0))
+                    elif img.mode == "P" and "transparency" in img.info:
+                        converted = img.convert("RGBA")
+                        try:
+                            clean_image = Image.new("RGBA", converted.size)
+                            clean_image.paste(converted, (0, 0))
+                        finally:
+                            converted.close()
+                    else:
+                        converted = img.convert("RGB")
+                        try:
+                            clean_image = Image.new("RGB", converted.size)
+                            clean_image.paste(converted, (0, 0))
+                        finally:
+                            converted.close()
+
+                try:
+                    output = BytesIO()
+                    if detected_mime == "image/jpeg":
+                        clean_image.save(
+                            output, format="JPEG", quality=85, optimize=True
+                        )
+                    else:
+                        clean_image.save(output, format="PNG", optimize=True)
+                    clean_bytes = output.getvalue()
+                finally:
+                    clean_image.close()
+        except HTTPException:
+            raise
         except Exception:
             raise HTTPException(status_code=400, detail="Corrupt or unreadable image")
 
-        clean_bytes = file_validator.strip_metadata(raw_bytes, detected_mime)
+        if not clean_bytes:
+            raise HTTPException(status_code=400, detail="Corrupt or unreadable image")
+
         clean_b64 = base64.b64encode(clean_bytes).decode("ascii")
         sanitized_frames.append((frame_idx, clean_b64))
         del raw_bytes, clean_bytes

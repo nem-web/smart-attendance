@@ -14,7 +14,7 @@ from app.core.config import (
 class VideoSessionCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    subject_id: str = Field(..., min_length=1)
+    subject_id: str = Field(..., min_length=1, max_length=64)
     ttl_minutes: Optional[int] = Field(default=None, ge=5, le=240)
 
 
@@ -49,7 +49,7 @@ class VideoFrameInput(BaseModel):
 class VideoFramesProcessRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    subject_id: str = Field(..., min_length=1)
+    subject_id: str = Field(..., min_length=1, max_length=64)
     frames: List[VideoFrameInput] = Field(
         ...,
         min_length=1,

@@ -6,13 +6,14 @@ import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
 from io import BytesIO
+import json
 import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from bson import ObjectId
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, PngImagePlugin
 import pytest
 from slowapi.errors import RateLimitExceeded
 from structlog.testing import capture_logs
@@ -808,4 +809,254 @@ def test_conflicting_liveness_and_high_distance_mismatch_outcomes(video_app):
     assert by_student[str(STUDENT_1)]["review_required"] is True
     assert by_student[str(STUDENT_2)]["outcome"] == "mismatch"
     assert by_student[str(STUDENT_2)]["review_required"] is True
+    _assert_no_attendance_writes(db)
+
+
+def test_truncated_jpeg_and_png_with_metadata_rejected_without_ml(video_app):
+    client, db, ml_mock = video_app()
+    session_id = _create_session(client)
+    headers = _auth_header(TEACHER_OWNER)
+    url = f"/api/attendance/sessions/{session_id}/video-frames"
+
+    img = Image.new("RGB", (64, 64), color=(80, 120, 180))
+    exif = Image.Exif()
+    exif[0x010E] = "SECRET_EXIF_MARKER"
+    exif[0x013B] = "SECRET_EXIF_MARKER"
+    jpeg_buf = BytesIO()
+    img.save(jpeg_buf, format="JPEG", exif=exif)
+    truncated_jpeg = jpeg_buf.getvalue()[:-40]
+    assert b"SECRET_EXIF_MARKER" in truncated_jpeg
+
+    r_jpeg = client.post(
+        url,
+        headers=headers,
+        json={
+            "subject_id": str(SUBJECT_A),
+            "duration_ms": 1000,
+            "frames": [
+                {
+                    "image_base64": (
+                        "data:image/jpeg;base64,"
+                        f"{base64.b64encode(truncated_jpeg).decode('ascii')}"
+                    )
+                }
+            ],
+        },
+    )
+    assert r_jpeg.status_code == 400
+
+    pnginfo = PngImagePlugin.PngInfo()
+    pnginfo.add_text("Comment", "SECRET_EXIF_MARKER")
+    png_buf = BytesIO()
+    img.save(png_buf, format="PNG", pnginfo=pnginfo)
+    truncated_png = png_buf.getvalue()[:-20]
+
+    r_png = client.post(
+        url,
+        headers=headers,
+        json={
+            "subject_id": str(SUBJECT_A),
+            "duration_ms": 1000,
+            "frames": [
+                {
+                    "image_base64": (
+                        "data:image/png;base64,"
+                        f"{base64.b64encode(truncated_png).decode('ascii')}"
+                    )
+                }
+            ],
+        },
+    )
+    assert r_png.status_code == 400
+    ml_mock.detect_faces.assert_not_awaited()
+    _assert_no_attendance_writes(db)
+
+
+def test_data_url_mime_mismatch_rejected_without_ml(video_app):
+    client, db, ml_mock = video_app()
+    session_id = _create_session(client)
+    headers = _auth_header(TEACHER_OWNER)
+    url = f"/api/attendance/sessions/{session_id}/video-frames"
+
+    jpeg_raw_b64 = _make_image_b64("JPEG", with_data_url=False)
+    png_raw_b64 = _make_image_b64("PNG", with_data_url=False)
+
+    r_png_declared_jpeg_bytes = client.post(
+        url,
+        headers=headers,
+        json={
+            "subject_id": str(SUBJECT_A),
+            "duration_ms": 1000,
+            "frames": [{"image_base64": f"data:image/png;base64,{jpeg_raw_b64}"}],
+        },
+    )
+    assert r_png_declared_jpeg_bytes.status_code == 400
+
+    r_jpeg_declared_png_bytes = client.post(
+        url,
+        headers=headers,
+        json={
+            "subject_id": str(SUBJECT_A),
+            "duration_ms": 1000,
+            "frames": [{"image_base64": f"data:image/jpeg;base64,{png_raw_b64}"}],
+        },
+    )
+    assert r_jpeg_declared_png_bytes.status_code == 400
+    ml_mock.detect_faces.assert_not_awaited()
+
+    # image/jpg alias matching JPEG payload should still succeed
+    r_jpg_alias = client.post(
+        url,
+        headers=headers,
+        json={
+            "subject_id": str(SUBJECT_A),
+            "duration_ms": 1000,
+            "frames": [{"image_base64": f"data:image/jpg;base64,{jpeg_raw_b64}"}],
+        },
+    )
+    assert r_jpg_alias.status_code == 200
+    _assert_no_attendance_writes(db)
+
+
+def test_negative_content_length_chunked_cap_and_subject_id_bounds(video_app):
+    client, db, ml_mock = video_app()
+    session_id = _create_session(client)
+    headers = _auth_header(TEACHER_OWNER)
+    url = f"/api/attendance/sessions/{session_id}/video-frames"
+
+    # Negative Content-Length -> 400
+    r_neg = client.post(
+        url,
+        headers={**headers, "Content-Length": "-5"},
+        content=b"{}",
+    )
+    assert r_neg.status_code == 400
+    assert r_neg.json()["detail"] == "Invalid Content-Length header"
+
+    # Chunked >16 MiB whitespace JSON without Content-Length -> 413
+    valid_body_bytes = json.dumps(
+        {
+            "subject_id": str(SUBJECT_A),
+            "duration_ms": 1000,
+            "frames": [{"image_base64": _make_image_b64("JPEG")}],
+        }
+    ).encode("utf-8")
+
+    def _chunked_17mb_stream():
+        yield b"{"
+        pad = b" " * (1024 * 1024)
+        for _ in range(17):
+            yield pad
+        yield valid_body_bytes[1:]
+
+    r_chunked_oversized = client.post(
+        url,
+        headers={**headers, "Content-Type": "application/json"},
+        content=_chunked_17mb_stream(),
+    )
+    assert r_chunked_oversized.status_code == 413
+    ml_mock.detect_faces.assert_not_awaited()
+
+    # Valid chunked request without Content-Length -> 200
+    def _chunked_valid_stream():
+        midpoint = len(valid_body_bytes) // 2
+        yield valid_body_bytes[:midpoint]
+        yield valid_body_bytes[midpoint:]
+
+    r_chunked_valid = client.post(
+        url,
+        headers={**headers, "Content-Type": "application/json"},
+        content=_chunked_valid_stream(),
+    )
+    assert r_chunked_valid.status_code == 200
+    ml_mock.detect_faces.assert_awaited_once()
+
+    # subject_id length > 64 -> 422 on both session create and video-frames
+    oversized_subject_id = "a" * 65
+    r_create_long_sid = client.post(
+        "/api/attendance/sessions",
+        headers=headers,
+        json={"subject_id": oversized_subject_id},
+    )
+    assert r_create_long_sid.status_code == 422
+
+    r_frames_long_sid = client.post(
+        url,
+        headers=headers,
+        json={
+            "subject_id": oversized_subject_id,
+            "duration_ms": 1000,
+            "frames": [{"image_base64": _make_image_b64("JPEG")}],
+        },
+    )
+    assert r_frames_long_sid.status_code == 422
+    _assert_no_attendance_writes(db)
+
+
+def test_color_modes_strip_metadata_cleanly(video_app):
+    client, db, ml_mock = video_app()
+    session_id = _create_session(client)
+    headers = _auth_header(TEACHER_OWNER)
+    url = f"/api/attendance/sessions/{session_id}/video-frames"
+
+    exif = Image.Exif()
+    exif[0x010E] = "SECRET_EXIF_MARKER"
+
+    cmyk_buf = BytesIO()
+    Image.new("CMYK", (32, 32), color=(10, 20, 30, 40)).save(
+        cmyk_buf, format="JPEG", exif=exif
+    )
+    l_buf = BytesIO()
+    Image.new("L", (32, 32), color=128).save(l_buf, format="JPEG", exif=exif)
+
+    pnginfo = PngImagePlugin.PngInfo()
+    pnginfo.add_text("Comment", "SECRET_EXIF_MARKER")
+    palette_buf = BytesIO()
+    Image.new("P", (32, 32)).save(
+        palette_buf, format="PNG", pnginfo=pnginfo, transparency=0
+    )
+    rgba_buf = BytesIO()
+    Image.new("RGBA", (32, 32), color=(10, 20, 30, 128)).save(
+        rgba_buf, format="PNG", pnginfo=pnginfo
+    )
+
+    resp = client.post(
+        url,
+        headers=headers,
+        json={
+            "subject_id": str(SUBJECT_A),
+            "duration_ms": 2000,
+            "frames": [
+                {
+                    "image_base64": (
+                        "data:image/jpeg;base64,"
+                        f"{base64.b64encode(cmyk_buf.getvalue()).decode('ascii')}"
+                    )
+                },
+                {
+                    "image_base64": (
+                        "data:image/jpeg;base64,"
+                        f"{base64.b64encode(l_buf.getvalue()).decode('ascii')}"
+                    )
+                },
+                {
+                    "image_base64": (
+                        "data:image/png;base64,"
+                        f"{base64.b64encode(palette_buf.getvalue()).decode('ascii')}"
+                    )
+                },
+                {
+                    "image_base64": (
+                        "data:image/png;base64,"
+                        f"{base64.b64encode(rgba_buf.getvalue()).decode('ascii')}"
+                    )
+                },
+            ],
+        },
+    )
+    assert resp.status_code == 200, resp.text
+    assert ml_mock.detect_faces.await_count == 4
+    for call in ml_mock.detect_faces.await_args_list:
+        forwarded = base64.b64decode(call.kwargs["image_base64"])
+        assert b"SECRET_EXIF_MARKER" not in forwarded
     _assert_no_attendance_writes(db)

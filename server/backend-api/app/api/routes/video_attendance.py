@@ -1,6 +1,10 @@
 """Session-scoped video attendance API routes (#645)."""
 
+import json
+
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 
 from app.api.deps import get_current_teacher
 from app.core.config import (
@@ -29,17 +33,89 @@ _MAX_CONTENT_LENGTH_BYTES = VIDEO_MAX_TOTAL_BYTES * 2
 
 async def _enforce_video_content_length(request: Request) -> None:
     content_length = request.headers.get("content-length")
-    if content_length is None:
+    if content_length is not None:
+        try:
+            parsed_length = int(content_length)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header")
+        if parsed_length < 0:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header")
+        if parsed_length > _MAX_CONTENT_LENGTH_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Request payload exceeds maximum allowed size",
+            )
+
+    if hasattr(request, "_body"):
+        if len(request._body) > _MAX_CONTENT_LENGTH_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Request payload exceeds maximum allowed size",
+            )
         return
-    try:
-        parsed_length = int(content_length)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid Content-Length header")
-    if parsed_length > _MAX_CONTENT_LENGTH_BYTES:
-        raise HTTPException(
-            status_code=413,
-            detail="Request payload exceeds maximum allowed size",
+
+    total_bytes = 0
+    chunks: list[bytes] = []
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total_bytes += len(chunk)
+        if total_bytes > _MAX_CONTENT_LENGTH_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail="Request payload exceeds maximum allowed size",
+            )
+        chunks.append(chunk)
+    request._body = b"".join(chunks)
+
+
+async def _parse_video_frames_payload(
+    request: Request,
+) -> VideoFramesProcessRequest:
+    body_bytes = await request.body()
+    if not body_bytes:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "missing",
+                    "loc": ("body",),
+                    "msg": "Field required",
+                    "input": None,
+                }
+            ]
         )
+    try:
+        raw_json = json.loads(body_bytes)
+    except json.JSONDecodeError as exc:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "json_invalid",
+                    "loc": ("body", exc.pos),
+                    "msg": "JSON decode error",
+                    "input": {},
+                    "ctx": {"error": exc.msg},
+                }
+            ]
+        ) from exc
+    if not isinstance(raw_json, dict):
+        raise RequestValidationError(
+            [
+                {
+                    "type": "model_attributes_type",
+                    "loc": ("body",),
+                    "msg": (
+                        "Input should be a valid dictionary or object to extract "
+                        "fields from"
+                    ),
+                    "input": raw_json,
+                }
+            ]
+        )
+    try:
+        return VideoFramesProcessRequest.model_validate(raw_json)
+    except ValidationError as exc:
+        raise RequestValidationError(exc.errors()) from exc
 
 
 @router.post(
@@ -97,8 +173,8 @@ async def process_video_frames_route(
     session_id: str,
     request: Request,
     response: Response,
-    payload: VideoFramesProcessRequest,
     current_teacher: dict = Depends(get_current_teacher),
+    payload: VideoFramesProcessRequest = Depends(_parse_video_frames_payload),
 ) -> VideoFramesProcessResponse:
     """Process bounded JPEG/PNG frames for an active session without writing marks."""
     return await process_video_frames(
