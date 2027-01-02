@@ -67,28 +67,81 @@ const FORBIDDEN_KEYS = new Set([
   "stack",
 ]);
 
-const DATA_URI_PATTERN = /data:[a-zA-Z0-9/+.-]{0,64}(?:;[^,\s]{0,64})*,[^\s"'`)]+/gi;
+const DATA_URI_PATTERN =
+  /data:[a-zA-Z0-9/+.-]{0,64}(?:;[^;,\s]{0,64}){0,4},[^\s"'`)]+/gi;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
 const AUTH_SCHEME_PATTERN = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi;
-const SECRET_KV_PATTERN =
-  /\b(token|access_token|refresh_token|id_token|password|passwd|secret|api[_-]?key|authorization|cookie|otp|session|device_id|device_uuid)\s*([:=])\s*("[^"]*"|'[^']*'|[^\s&,;]+)/gi;
+const SECRET_KEYS =
+  "(?:token|access_token|refresh_token|id_token|password|passwd|secret|api[_-]?key|authorization|cookie|otp|session|device_id|device_uuid)";
+const SECRET_KV_PATTERN = new RegExp(
+  `(?<![A-Za-z0-9_])(["']?${SECRET_KEYS}["']?)\\s*([:=])\\s*(?!\\[REDACTED\\](?:[\\s&,;}]|$))("[^"]*"|'[^']*'|[^\\s&,;}]+)`,
+  "gi",
+);
 const EMAIL_PATTERN = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
 const PHONE_PATTERN = /(?<![A-Za-z0-9])(?:\+?\d[\d\s().-]{6,}\d)(?![A-Za-z0-9])/g;
 const URL_WITH_QUERY_OR_HASH_PATTERN = /(https?:\/\/[^\s?#"'`]+)(?:[?#][^\s"'`)]*)/gi;
 const LONG_ENCODED_PATTERN = /\b[A-Za-z0-9+/=_-]{48,}\b/g;
 
-const UUID_SEGMENT_PATTERN =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const OBJECT_ID_SEGMENT_PATTERN = /^[0-9a-f]{24}$/i;
-const NUMERIC_ID_SEGMENT_PATTERN = /^\d{4,}$/;
-const EMAIL_SEGMENT_PATTERN = /^[^@]+@[^@]+\.[^@]+$/;
-const LONG_TOKEN_SEGMENT_PATTERN = /^[A-Za-z0-9._~-]{32,}$/;
+// Known static application routes (mirrors App.tsx). Any unknown or trailing
+// dynamic segment is collapsed to `:id` so short numeric or named identifiers
+// (e.g. `/attendance/42`, `/students/alice`) are never sent to telemetry.
+const KNOWN_STATIC_ROUTES = new Set([
+  "/",
+  "/contributors",
+  "/login",
+  "/register",
+  "/forgot-password",
+  "/oauth-callback",
+  "/dashboard",
+  "/attendance",
+  "/students",
+  "/analytics",
+  "/reports",
+  "/manage-schedule",
+  "/messaging",
+  "/settings",
+  "/add-students",
+  "/parent",
+  "/parent/dashboard",
+  "/parent/academics",
+  "/parent/reports",
+  "/parent/messages",
+  "/student-dashboard",
+  "/student-subjects",
+  "/student-forecast",
+  "/student-profile",
+  "/student-mark-qr",
+]);
+
+const KNOWN_ROUTE_PREFIXES = new Set([
+  "contributors",
+  "login",
+  "register",
+  "forgot-password",
+  "oauth-callback",
+  "dashboard",
+  "attendance",
+  "students",
+  "analytics",
+  "reports",
+  "manage-schedule",
+  "messaging",
+  "settings",
+  "add-students",
+  "parent",
+  "student-dashboard",
+  "student-subjects",
+  "student-forecast",
+  "student-profile",
+  "student-mark-qr",
+]);
 
 const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 const sessionBuffer = [];
 const seenErrorKeys = new Set();
 let emittedCount = 0;
+let sessionSampled = null;
 
 /**
  * Classifies a Web Vital metric against configured thresholds.
@@ -196,28 +249,30 @@ export function sanitizeRoute(rawUrl) {
     return "/unknown";
   }
 
-  const normalizedSegments = pathname
-    .split("/")
-    .filter(Boolean)
-    .map((segment) => {
-      let decoded = segment;
-      try {
-        decoded = decodeURIComponent(segment);
-      } catch {
-        return ":id";
-      }
-      if (
-        UUID_SEGMENT_PATTERN.test(decoded) ||
-        OBJECT_ID_SEGMENT_PATTERN.test(decoded) ||
-        NUMERIC_ID_SEGMENT_PATTERN.test(decoded) ||
-        EMAIL_SEGMENT_PATTERN.test(decoded) ||
-        LONG_TOKEN_SEGMENT_PATTERN.test(decoded)
-      ) {
-        return ":id";
-      }
-      return decoded.replace(/[^A-Za-z0-9._~:-]/g, "");
-    })
-    .filter(Boolean);
+  const segments = pathname.split("/").filter(Boolean);
+  if (segments.length === 0) return "/";
+
+  const candidate = `/${segments.join("/")}`;
+  if (KNOWN_STATIC_ROUTES.has(candidate)) {
+    return candidate.slice(0, MAX_ROUTE_LENGTH);
+  }
+
+  const normalizedSegments = segments.map((segment, index) => {
+    let decoded = segment;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return ":id";
+    }
+    if (index === 0 && KNOWN_ROUTE_PREFIXES.has(decoded)) {
+      return decoded;
+    }
+    const prefix = `/${segments.slice(0, index + 1).join("/")}`;
+    if (KNOWN_STATIC_ROUTES.has(prefix)) {
+      return decoded;
+    }
+    return ":id";
+  });
 
   const route = `/${normalizedSegments.join("/")}`;
   return route.slice(0, MAX_ROUTE_LENGTH) || "/";
@@ -337,17 +392,8 @@ function sendPayload(endpoint, event) {
 
   const serialized = JSON.stringify(event);
 
-  try {
-    if (typeof navigator !== "undefined" && typeof navigator.sendBeacon === "function") {
-      const blob = new Blob([serialized], { type: "application/json" });
-      if (navigator.sendBeacon(endpoint, blob)) {
-        return true;
-      }
-    }
-  } catch {
-    // Fall back to fetch below.
-  }
-
+  // Always use keepalive fetch with credentials omitted so cookies/auth state
+  // are never sent. navigator.sendBeacon forces credentials: "include".
   try {
     if (typeof fetch === "function") {
       Promise.resolve(
@@ -402,6 +448,9 @@ export function reportClientError(error, options = {}) {
   try {
     const config = options.config ?? resolveTelemetryConfig();
     if (!config.enabled) return null;
+    // Reuse the session sampling decision established by initTelemetry so
+    // ErrorBoundary errors do not bypass sampling.
+    if (!options.config && sessionSampled === false) return null;
 
     const event = buildErrorEvent({
       error,
@@ -432,26 +481,46 @@ export function getTelemetryBuffer() {
 }
 
 /**
- * Clears in-memory telemetry counters and buffer (used by tests).
+ * Clears in-memory telemetry counters, buffer, and sampling decision (used by tests).
  */
 export function resetTelemetryState() {
   sessionBuffer.length = 0;
   seenErrorKeys.clear();
   emittedCount = 0;
+  sessionSampled = null;
+}
+
+/**
+ * Computes INP from a Map of interactionId -> longest duration (ms),
+ * ignoring one worst outlier per 50 interactions per the Web Vitals spec.
+ */
+export function computeInpFromInteractions(interactions) {
+  if (!interactions || interactions.size === 0) return null;
+  const sortedDesc = Array.from(interactions.values())
+    .filter((d) => typeof d === "number" && Number.isFinite(d) && d >= 0)
+    .sort((a, b) => b - a);
+  if (sortedDesc.length === 0) return null;
+  const index = Math.min(Math.floor(sortedDesc.length / 50), sortedDesc.length - 1);
+  return sortedDesc[index];
 }
 
 /**
  * Initializes Core Web Vitals observers and global error listeners.
  * Returns a cleanup function that disconnects observers and removes listeners.
+ *
+ * Note: session-accumulated metrics (CLS, INP) attribute to the initial
+ * document route captured here.
  */
 export function initTelemetry(options = {}) {
   const config = options.config ?? resolveTelemetryConfig();
   if (!config.enabled) {
+    sessionSampled = false;
     return () => {};
   }
 
   const randomFn = typeof options.random === "function" ? options.random : Math.random;
-  if (config.sampleRate < 1 && randomFn() >= config.sampleRate) {
+  sessionSampled = config.sampleRate >= 1 || randomFn() < config.sampleRate;
+  if (!sessionSampled) {
     return () => {};
   }
 
@@ -461,9 +530,15 @@ export function initTelemetry(options = {}) {
 
   const cleanups = [];
   const reportedVitals = new Set();
+  const initRoute = getCurrentRoute();
 
   const emitVital = (name, value) => {
-    const event = buildVitalEvent({ name, value, release: config.release });
+    const event = buildVitalEvent({
+      name,
+      value,
+      route: initRoute,
+      release: config.release,
+    });
     if (!event) return;
     recordEvent(event, config, options.onEvent);
   };
@@ -528,23 +603,43 @@ export function initTelemetry(options = {}) {
       }
     });
 
-    let clsValue = 0;
+    // CLS session-window aggregation: a new window starts when the gap between
+    // consecutive shifts is >= 1s or total window duration reaches >= 5s.
+    let clsMaxValue = 0;
+    let clsWindowValue = 0;
+    let clsWindowStart = 0;
+    let clsPrevTime = 0;
     observe("layout-shift", (entries) => {
       for (const entry of entries) {
-        if (!entry.hadRecentInput && Number.isFinite(entry.value)) {
-          clsValue += entry.value;
+        if (entry.hadRecentInput || !Number.isFinite(entry.value)) continue;
+        const startTime = Number.isFinite(entry.startTime) ? entry.startTime : 0;
+        if (
+          clsWindowValue > 0 &&
+          (startTime - clsPrevTime >= 1000 || startTime - clsWindowStart >= 5000)
+        ) {
+          clsWindowValue = entry.value;
+          clsWindowStart = startTime;
+        } else {
+          if (clsWindowValue === 0) clsWindowStart = startTime;
+          clsWindowValue += entry.value;
+        }
+        clsPrevTime = startTime;
+        if (clsWindowValue > clsMaxValue) {
+          clsMaxValue = clsWindowValue;
         }
       }
     });
 
-    let maxInp = null;
+    // INP grouped by interactionId with standard outlier exclusion (1 per 50).
+    const interactions = new Map();
     observe(
       "event",
       (entries) => {
         for (const entry of entries) {
           if (entry.interactionId && Number.isFinite(entry.duration)) {
-            if (maxInp === null || entry.duration > maxInp) {
-              maxInp = entry.duration;
+            const prev = interactions.get(entry.interactionId) ?? 0;
+            if (entry.duration > prev) {
+              interactions.set(entry.interactionId, entry.duration);
             }
           }
         }
@@ -552,18 +647,27 @@ export function initTelemetry(options = {}) {
       { durationThreshold: 40 },
     );
 
+    let lastReportedCls = null;
+    let lastReportedInp = null;
     const flushVitals = () => {
       if (latestLcp !== null && !reportedVitals.has("LCP")) {
         reportedVitals.add("LCP");
         emitVital("LCP", latestLcp);
       }
-      if (!reportedVitals.has("CLS")) {
-        reportedVitals.add("CLS");
-        emitVital("CLS", clsValue);
+      // Allow CLS and INP to update if the page becomes visible again and
+      // experiences later shifts or slower interactions before final unload.
+      const roundedCls = Math.round(clsMaxValue * 10000) / 10000;
+      if (lastReportedCls === null || roundedCls !== lastReportedCls) {
+        lastReportedCls = roundedCls;
+        emitVital("CLS", roundedCls);
       }
-      if (maxInp !== null && !reportedVitals.has("INP")) {
-        reportedVitals.add("INP");
-        emitVital("INP", maxInp);
+      const inpValue = computeInpFromInteractions(interactions);
+      if (inpValue !== null) {
+        const roundedInp = Math.round(inpValue);
+        if (lastReportedInp === null || roundedInp !== lastReportedInp) {
+          lastReportedInp = roundedInp;
+          emitVital("INP", roundedInp);
+        }
       }
     };
 
