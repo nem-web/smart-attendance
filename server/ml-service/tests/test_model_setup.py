@@ -60,7 +60,7 @@ def test_download_models_script_exists():
     assert download_script.exists(), "download_models.py script not found"
 
     # Verify it's executable
-    content = download_script.read_text()
+    content = download_script.read_text(encoding="utf-8")
     assert "def download_model" in content
     assert "MODEL_URLS" in content or "MODEL_URL" in content
 
